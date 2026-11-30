@@ -169,6 +169,9 @@ app.use('/api/basic-data', authenticate, require('./routes/basicData'));
 // 排程推播模組（自訂排程 + 變數展開 + 個人/角色群收件人）
 app.use('/api/scheduled-notify', authenticate, require('./routes/scheduledNotify'));
 
+// ERP 品項排程（晶碩活動匯入）：營運部入口，轉呼叫企劃部平台後端（2026-11-30）
+app.use('/api/erp-item-schedules', authenticate, require('./routes/erpItemSchedules'));
+
 // 分權系統（角色 / 模組 / 權限設定）
 app.use('/api/permissions', authenticate, require('./routes/permissions'));
 
