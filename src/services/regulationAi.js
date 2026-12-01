@@ -11,7 +11,7 @@ const D = require('./regulationDoc');
 const Core = require('./regulationCheckCore');
 const Ctx = require('./regulationContext');   // 查各系統現況（唯讀，2026-11-25）
 
-const MODEL_SMART = process.env.REGULATION_AI_MODEL || 'claude-sonnet-4-5';
+const MODEL_SMART = process.env.REGULATION_AI_MODEL || 'claude-sonnet-4-6';
 const MODEL_FAST  = process.env.REGULATION_AI_FAST_MODEL || 'claude-haiku-4-5';
 const enabled = () => !!process.env.ANTHROPIC_API_KEY;
 const must = (r, msg) => { if (r.error) throw new Error(`${msg}：${r.error.message}`); return r.data; };

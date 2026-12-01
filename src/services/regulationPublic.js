@@ -7,7 +7,7 @@ const D = require('./regulationDoc');
 
 const MAP_ROLES = ['LOHAS店長', '副店長', 'LOHAS店員', '穩定新人', '新進人員', '區長', '辦公室', '直通車店長', '直通車店員'];
 const STORE_ROLES = ['LOHAS店長', '副店長', 'LOHAS店員', '穩定新人', '新進人員'];
-const MODEL_ASK  = process.env.REGULATION_ASK_MODEL || process.env.REGULATION_AI_MODEL || 'claude-sonnet-4-5';
+const MODEL_ASK  = process.env.REGULATION_ASK_MODEL || process.env.REGULATION_AI_MODEL || 'claude-sonnet-4-6';
 const MODEL_FAST = process.env.REGULATION_AI_FAST_MODEL || 'claude-haiku-4-5';
 const must = (r, msg) => { if (r.error) throw new Error(`${msg}：${r.error.message}`); return r.data; };
 const clean = (s) => String(s || '').replace(/[%,()]/g, ' ').trim();
@@ -88,10 +88,24 @@ async function myDeductions(emp) {
 }
 
 // ── 問 AI ────────────────────────────────────────────────────
+// 2026-12-01：問 AI 全部回「Request failed with status code 404」＝Anthropic 找不到模型（舊模型下架或 env 設了舊名字）。
+//   找不到模型時改用 FALLBACK_MODEL 再試一次；其他錯誤照原本丟出，訊息改成看得懂的中文。
+const FALLBACK_MODEL = 'claude-sonnet-4-6';
 async function claude({ model, system, text, maxTokens }) {
-  const res = await axios.post('https://api.anthropic.com/v1/messages', {
-    model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: [{ type: 'text', text }] }],
+  const call = (m) => axios.post('https://api.anthropic.com/v1/messages', {
+    model: m, max_tokens: maxTokens, system, messages: [{ role: 'user', content: [{ type: 'text', text }] }],
   }, { headers: { 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' }, timeout: 90000 });
+  let res;
+  try { res = await call(model); }
+  catch (e) {
+    const st = e.response && e.response.status;
+    if (st === 404 && model !== FALLBACK_MODEL) {
+      console.warn('[regulation-ask] 模型找不到，改用', FALLBACK_MODEL, '原本：', model);
+      try { res = await call(FALLBACK_MODEL); } catch (e2) { throw new Error('AI 暫時無法回答（' + ((e2.response && e2.response.status) || e2.message) + '），請稍後再試或改用關鍵字查詢'); }
+    } else {
+      throw new Error('AI 暫時無法回答（' + (st || e.message) + '），請稍後再試或改用關鍵字查詢');
+    }
+  }
   return (res.data.content || []).map(c => c.text || '').join('').trim();
 }
 function parseJson(t) {

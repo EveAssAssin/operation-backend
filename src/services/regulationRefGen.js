@@ -7,7 +7,7 @@ const axios    = require('axios');
 const supabase = require('../config/supabase');
 const D        = require('./regulationDoc');
 
-const MODEL = process.env.REGULATION_REFGEN_MODEL || process.env.REGULATION_AI_MODEL || 'claude-sonnet-4-5';
+const MODEL = process.env.REGULATION_REFGEN_MODEL || process.env.REGULATION_AI_MODEL || 'claude-sonnet-4-6';
 const MAX_REFS = 3;
 const jobs = new Map();   // id → { owner, status, result, error, at }
 

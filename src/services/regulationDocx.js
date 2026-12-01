@@ -8,7 +8,7 @@ const mammoth = require('mammoth');
 const sharp   = require('sharp');
 const storage = require('./storageService');
 
-const MODEL = process.env.REGULATION_DOCX_MODEL || process.env.REGULATION_AI_MODEL || 'claude-sonnet-4-5';
+const MODEL = process.env.REGULATION_DOCX_MODEL || process.env.REGULATION_AI_MODEL || 'claude-sonnet-4-6';
 const MAX_TEXT = 60000;     // 轉成文字後的上限（字）；超過請分兩份
 const MAX_IMAGES = 40;
 const jobs = new Map();     // id → { owner, status: running|done|error, step, result, error, at }
