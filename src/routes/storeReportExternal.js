@@ -5,6 +5,7 @@
 //   GET  /api/external/store-report/months?store=120085     這家店已關帳的月份
 //   GET  /api/external/store-report?store=120085&ym=2026-09 一個月（沒關帳＝只回狀態）
 //   POST /api/external/store-report/note {store, ym, note, by}  店長心得（只有已關帳才能寫）
+//   GET  /api/external/store-report/billing?store=&ym=[&fresh=1]  開帳資訊（店長工具，2026-12-02：各部門開帳＋帳單品項，不給原始帳單）
 //   GET  /api/external/store-report/investor?app=…              股東（投資管理，2026-10-20）：有股份的門市＋已關帳月份
 //   GET  /api/external/store-report/investor/report?app=&store=&ym=  股東看一份已關帳月報（金額＋自己的分配）
 //   股東身分＝門市基礎設定的 store_shareholders（只能挑左手「股東」部門的人）；app 由呼叫端（市場部）驗過憑證後帶
@@ -155,6 +156,13 @@ router.get('/investor/report', async (req, res) => {
 });
 
 // 即時月報（店長工具，2026-11-17）：GET /api/external/store-report/live?store=&ym=  最新一天的快照＋本月趨勢（店長、總部都能看，含淨利）
+// 開帳資訊（2026-12-02 Louis：店長工具新頁）：一個月（月報月份）各部門開帳＋各類帳單明細，不給原始帳單；services/storeBilling.js
+router.get('/billing', async (req, res) => {
+  const store = String(req.query.store || '').trim();
+  if (!store) return bad(res, '缺 store');
+  try { res.json({ success: true, data: await require('../services/storeBilling').forStore(store, req.query.ym, { fresh: req.query.fresh === '1' }) }); }
+  catch (e) { console.error('[store-report billing]', e.message); bad(res, e.message, 500); }
+});
 router.get('/live', async (req, res) => {
   const store = String(req.query.store || '').trim();
   if (!store) return bad(res, '缺 store');
