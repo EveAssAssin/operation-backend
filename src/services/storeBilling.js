@@ -27,7 +27,7 @@ async function forStore(store, ym, { fresh } = {}) {
   const st = await MR.settings();
   ym = MR.YM.test(String(ym || '')) ? ym : currentYm(st.cutoff_day);
   const ck = `${store}|${ym}`; const hit = cache.get(ck);
-  if (!fresh && hit && Date.now() - hit.at < 10 * 60e3) return hit.v;
+  if (!fresh && hit && Date.now() - hit.at < 2 * 60e3) return hit.v;   // 即時開帳（2026-12-02 Louis）：快取只留 2 分鐘
 
   const [snap, { data: srcs }] = await Promise.all([
     MR.build(ym, store, { withLines: true }),
@@ -53,16 +53,16 @@ async function forStore(store, ym, { fresh } = {}) {
 
   const groups = {};
   for (const l of lines) {
-    let kind = 'other'; let who = head(l.ref_title) || l.account; let title = rest(l.ref_title) || l.account; let items; let date = null;
+    let kind = 'other'; let who = head(l.ref_title) || l.account; let title = rest(l.ref_title) || l.account; let items; let date = null; let posted = null;   // posted＝這筆帳進系統的日子（給「最近新增」用）
     switch (l.source) {
-      case 'storehouse': kind = 'dept'; who = '倉庫部'; title = rest(l.ref_title); date = (title.match(/^\d{4}-\d{2}-\d{2}/) || [])[0] || null;
+      case 'storehouse': kind = 'dept'; who = '倉庫部'; title = rest(l.ref_title); date = (title.match(/^\d{4}-\d{2}-\d{2}/) || [])[0] || null; posted = date;
         items = (l.detail_items || []).map((i) => ({ name: i.name, qty: i.qty, amount: i.amount })); break;
       case 'planning_bill': kind = 'dept'; who = '企劃部（企劃品）'; break;
       case 'billing_order': { kind = 'dept'; const o = orderBy[String(l.ref_id)] || {};
-        who = l.ledger_code === 'ad_budget' ? '企劃部（廣告）' : (head(l.ref_title) || '部門開帳'); date = day(o.signed_at || o.created_at);
+        who = l.ledger_code === 'ad_budget' ? '企劃部（廣告）' : (head(l.ref_title) || '部門開帳'); date = day(o.signed_at || o.created_at); posted = day(o.created_at);
         items = (Array.isArray(o.items) ? o.items : []).map((i) => ({ name: [i.item_name, i.description].filter(Boolean).join('｜'), qty: i.quantity ?? null, amount: i.amount != null ? Number(i.amount) : null })); break; }
       case 'bill': { const b = billBy[String(l.ref_id)] || {};
-        kind = srcType[who] === 'admin_dept' ? 'dept' : 'vendor'; title = b.title || title; date = day(b.received_at || b.submitted_at || b.created_at);
+        kind = srcType[who] === 'admin_dept' ? 'dept' : 'vendor'; title = b.title || title; date = day(b.received_at || b.submitted_at || b.created_at); posted = day(b.created_at);
         const mine = (Array.isArray(b.items) ? b.items : []).filter((i) => String(i.store_erpid || '') === store);
         items = mine.map((i) => ({ name: i.product_spec || i.name || '', qty: i.quantity ?? null, amount: i.total != null ? Number(i.total) : null, date: i.item_date || null })); break; }
       case 'opex': case 'recurring': case 'contract': case 'basic': case 'check': kind = 'opex'; who = l.account; break;
@@ -72,7 +72,7 @@ async function forStore(store, ym, { fresh } = {}) {
     }
     const g = (groups[kind] = groups[kind] || {}); const d = (g[who] = g[who] || { name: who, total: 0, lines: [] });
     d.total += Number(l.amount) || 0;
-    d.lines.push({ account: l.account, title, amount: r0(l.amount), date, fee_ym: l.fee_ym && l.fee_ym !== ym ? l.fee_ym : null, source_name: l.source_name || l.source, items: items && items.length ? items.slice(0, 300) : undefined });
+    d.lines.push({ account: l.account, title, amount: r0(l.amount), date, posted, fee_ym: l.fee_ym && l.fee_ym !== ym ? l.fee_ym : null, source_name: l.source_name || l.source, items: items && items.length ? items.slice(0, 300) : undefined });
   }
   // 行銷基金、折舊（月報放在分紅區塊扣）
   const dv = snap.dividend || {};
@@ -81,7 +81,7 @@ async function forStore(store, ym, { fresh } = {}) {
     const g = (groups.hq = groups.hq || {}); g[label] = { name: label, total: Number(dv[code]), lines: [{ account: label, title: '每月固定金額（月報分紅前扣）', amount: r0(dv[code]) }] };
   }
   const out = ORDER.filter((k) => groups[k]).map((k) => {
-    const depts = Object.values(groups[k]).map((d) => ({ ...d, total: r0(d.total), lines: d.lines.sort((a, b) => String(a.date || '').localeCompare(String(b.date || ''))) })).sort((a, b) => b.total - a.total);
+    const depts = Object.values(groups[k]).map((d) => ({ ...d, total: r0(d.total), lines: d.lines.sort((a, b) => String(b.posted || b.date || '').localeCompare(String(a.posted || a.date || ''))) })).sort((a, b) => b.total - a.total);
     return { kind: k, label: KIND[k], total: depts.reduce((s, d) => s + d.total, 0), depts };
   });
   const v = { store, store_name: snap.store_name, ym, cutoff_day: st.cutoff_day, is_current: ym === currentYm(st.cutoff_day),
