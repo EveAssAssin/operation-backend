@@ -126,7 +126,9 @@ async function listAccounts() {
   for (const a of accs || []) {
     const v = await verifyAccount(a);
     const { cred_enc, ...safe } = a;   // 加密帳密不回前端
-    out.push({ ...safe, has_cred: !!cred_enc, last_date: v.last_date, balance: v.reported_end, computed_balance: v.computed_end,
+    // 最後一筆是手動新增（沒有銀行餘額）時，最新餘額改用系統推算（從最後一個銀行餘額／期初往下加減），不然會一直顯示「—」（芽芽回報 #392）
+    const est = v.reported_end == null && v.est_end != null;
+    out.push({ ...safe, has_cred: !!cred_enc, last_date: v.last_date, balance: est ? v.est_end : v.reported_end, balance_estimated: est, computed_balance: v.computed_end,
       txn_count: v.count, verify: { status: v.status, mismatches: v.mismatches.length, first: v.mismatches[0] || null },
       last_import_at: lastImp[a.id] ? lastImp[a.id].created_at : null, last_import_by: lastImp[a.id] ? lastImp[a.id].created_by : null });
   }
@@ -267,6 +269,7 @@ async function verifyAccount(acc) {
   const status = !rows.length ? 'empty' : mismatches.length ? 'mismatch' : hasOpening ? 'ok' : 'no_opening';
   return { status, mismatches: mismatches.slice(0, 50), count: rows.length, last_date: last ? last.txn_date : null,
     reported_end: last && last.balance != null ? Number(last.balance) : null, computed_end: computedEnd,
+    est_end: running === null ? (hasOpening ? Number(a.opening_balance) : null) : r2(running),
     opening_date: a.opening_date || null, opening_balance: a.opening_balance != null ? Number(a.opening_balance) : null,
     before_opening: hasOpening ? rows.length - use.length : 0 };
 }
