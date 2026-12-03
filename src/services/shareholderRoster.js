@@ -92,4 +92,4 @@ function startInvestSync() {
   setTimeout(run, 60e3);
   setInterval(run, 6 * 3600e3);
 }
-module.exports = { roster, setGroup, startInvestSync, resync };
+module.exports = { roster, setGroup, startInvestSync, resync, groupErpid };

@@ -1,9 +1,12 @@
 // services/personnelSync.js
-// 人員資料同步服務：左手 API → Supabase
+// 人員資料同步服務：人資名冊（2026-12-03 起；讀不到退回左手）→ Supabase
+//   env PERSONNEL_SOURCE=lefthand 整個切回左手。外部股東只在左手的「股東」部門（人資沒有）→ 那個部門照舊從左手讀，讀不到就不動他們。
 // 同時處理：departments 表 + employees 表 + sync_logs 記錄
 
 const supabase = require('../config/supabase');
-const { syncAllEmployees } = require('./leftHandApi');
+const LH = require('./leftHandApi');
+const { syncAllEmployees } = LH;
+const HR = require('./hrRoster');
 const { SYNC_TYPE, SYNC_STATUS } = require('../config/constants');
 
 // ─── 特殊部門種子清單 ──────────────────────────────────────────
@@ -26,6 +29,41 @@ const SPECIAL_DEPARTMENTS = [
  * @param {string|null} triggeredBy - system_users.id（手動觸發者 UUID）
  * @returns {Promise<{ logId, success, totalCount, successCount, errorCount, errors }>}
  */
+/** 人員來源：人資優先；少於 60 人或讀不到退回左手（principle 8：記在 errors，不默默吃掉） */
+async function fetchSource(extraGroupErpIds) {
+  if (process.env.PERSONNEL_SOURCE === 'lefthand') return { ...(await syncAllEmployees(extraGroupErpIds)), source: 'lefthand', keepDepts: [] };
+  let r;
+  try {
+    const got = await HR.fetchAll();
+    r = HR.toSync(got.members);
+    r.left = got.left;
+    if (r.employees.length < 60) throw new Error(`人資名冊只有 ${r.employees.length} 人，不同步`);
+  } catch (e) {
+    console.warn('[Sync] 人資名冊讀不到，改讀左手：', e.message);
+    const lh = await syncAllEmployees(extraGroupErpIds);
+    return { ...lh, errors: [{ error: `人資名冊讀不到，改讀左手：${e.message}` }, ...(lh.errors || [])], source: 'lefthand', keepDepts: [] };
+  }
+  // 外部股東（人資沒有）：股東部門照舊從左手讀
+  const keepDepts = [];
+  let group = null;
+  try {
+    group = await require('./shareholderRoster').groupErpid();
+    if (group) {
+      const [emps, all] = await Promise.all([LH.getEmployeesByGroup(group), LH.getAllEmployees()]);
+      const apps = new Map((all || []).map((x) => [String(x.employeeerpid), x.employeeappnumber ? String(x.employeeappnumber) : null]));
+      const have = new Set(r.employees.map((e) => e.erpid));
+      const valid = (emps || []).filter(LH.isValidEmployee);
+      const name = (valid[0] && valid[0].groupname) || '股東群';
+      if (!r.departments.some((d) => d.store_erpid === String(group))) r.departments.push({ store_erpid: String(group), store_name: name });
+      for (const e of valid) if (!have.has(String(e.erpid))) r.employees.push({ store_erpid: String(group), store_name: name, erpid: String(e.erpid), app_number: apps.get(String(e.erpid)) || null, name: e.name, jobtitle: e.jobtitle || null, is_active: true });
+    }
+  } catch (e) {
+    if (group) keepDepts.push(String(group));
+    r.errors.push({ error: `股東部門（左手）讀不到，這次不動股東：${e.message}` });
+  }
+  return { ...r, source: 'hr', keepDepts, left: r.left };
+}
+
 async function runEmployeeSync(syncType = SYNC_TYPE.MANUAL, triggeredBy = null) {
   // ── 建立同步記錄（狀態：執行中）──────────────────────────
   const { data: logEntry, error: logCreateErr } = await supabase
@@ -74,7 +112,8 @@ async function runEmployeeSync(syncType = SYNC_TYPE.MANUAL, triggeredBy = null) 
     console.log(`[Sync] 已知部門數：${extraGroupErpIds.length}，將補入 syncAllEmployees`);
 
     // ── 從左手 API 取得完整資料 ─────────────────────────────
-    const { departments, employees, errors: apiErrors } = await syncAllEmployees(extraGroupErpIds);
+    const { departments, employees, errors: apiErrors, source, keepDepts, left } = await fetchSource(extraGroupErpIds);
+    console.log(`[Sync] 人員來源：${source === 'hr' ? '人資' : '左手'}，${employees.length} 人`);
 
     // ── 補齊所有員工引用的部門（避免 FK 約束失敗）─────────────
     // 從員工資料收集所有 store_erpid，確保 departments 表中都有對應記錄
@@ -121,7 +160,7 @@ async function runEmployeeSync(syncType = SYNC_TYPE.MANUAL, triggeredBy = null) 
         .from('departments')
         .upsert(
           allDepts.map(d => ({ ...d, updated_at: new Date().toISOString() })),
-          { onConflict: 'store_erpid', ignoreDuplicates: false }
+          { onConflict: 'store_erpid', ignoreDuplicates: source === 'hr' }   // 人資來源只補沒有的部門，不改既有名稱（月報、帳單用的店名不跟著變）
         );
       if (deptErr) throw new Error(`部門更新失敗：${deptErr.message}`);
       console.log(`[Sync] 部門更新完成：${allDepts.length} 筆`);
@@ -164,16 +203,33 @@ async function runEmployeeSync(syncType = SYNC_TYPE.MANUAL, triggeredBy = null) 
       }
     }
 
-    // ── 標記離職人員（在資料庫中存在，但此次同步未出現的人員）──
+    // ── 人資來源：只停用人資標成離職的人；人資沒有的人（測試／系統帳號、外部人員）不動，列在錯誤細節給人看 ──
     const syncedErpIds = employees.map(e => e.erpid);
-    if (syncedErpIds.length > 0) {
+    if (source === 'hr') {
+      const leftSet = new Set(left || []);
+      const { data: act } = await supabase.from('employees').select('erpid, store_erpid').eq('is_active', true);
+      const syncedSet = new Set(syncedErpIds);
+      const keep = new Set(keepDepts || []);
+      const gone = (act || []).filter(e => !syncedSet.has(e.erpid) && leftSet.has(e.erpid)).map(e => e.erpid);
+      const unknown = (act || []).filter(e => !syncedSet.has(e.erpid) && !leftSet.has(e.erpid) && !keep.has(e.store_erpid)).map(e => e.erpid);
+      if (gone.length) {
+        const { error: deactErr } = await supabase.from('employees').update({ is_active: false, updated_at: new Date().toISOString() }).in('erpid', gone);
+        if (deactErr) employeeErrors.push({ error: `標記離職失敗：${deactErr.message}` });
+      }
+      if (unknown.length) employeeErrors.push({ error: `人資沒有、維持原狀的人：${unknown.join(',')}` });
+      console.log(`[Sync] 人資離職停用 ${gone.length} 人；人資沒有、不動 ${unknown.length} 人`);
+    }
+    // ── 標記離職人員（左手來源：在資料庫中存在，但此次同步未出現的人員）──
+    if (source !== 'hr' && syncedErpIds.length > 0) {
       // Supabase PostgREST in 過濾器不需要引號：(val1,val2,val3)
       const inList = `(${syncedErpIds.join(',')})`;
-      const { error: deactErr } = await supabase
+      let dq = supabase
         .from('employees')
         .update({ is_active: false, updated_at: new Date().toISOString() })
         .not('erpid', 'in', inList)
         .eq('is_active', true);
+      if (keepDepts && keepDepts.length) dq = dq.not('store_erpid', 'in', `(${keepDepts.join(',')})`);   // 股東部門左手讀不到時不動
+      const { error: deactErr } = await dq;
 
       if (deactErr) {
         console.warn('[Sync] 標記離職人員失敗：', deactErr.message);
