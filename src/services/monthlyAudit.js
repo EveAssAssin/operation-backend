@@ -101,6 +101,7 @@ async function audit(ym, opts = {}) {
     const b = base(id);
     if (!b) continue;
     for (const [code, sev] of Object.entries(MUST)) {
+      if (code === 'labor_insurance' && require('./hrLabor').useHr(ym)) continue;   // 12 月起公司勞健保併入薪資（2026-12-11），不再單獨要填
       const pv = b.codes[code] || 0, cv = s.codes[code] || 0;
       if (pv > 0 && !cv) (missingBy[code] = missingBy[code] || []).push({ id, pv, sev, src: b.src });
     }

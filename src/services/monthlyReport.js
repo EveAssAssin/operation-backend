@@ -18,7 +18,7 @@ const RATIO_TARGET = { 人事: 23, 包裝: 10, 鏡片: 15, 鏡框: 12, 營運費
 const DIVIDEND_CODES = ['marketing_fund', 'depreciation'];
 const SOURCE_NAME = {
   bill: '開帳單', billing_order: '部門開帳', opex: '營運費用', recurring: '固定支出', fixed: '固定金額',
-  manual_value: '手填', manual_adjust: '調帳', manual_amort: '分攤', manual_petty: '零用金', manual_expense: '費用申請', erp_cost: 'ERP 費用單', aimin_expense: '愛民支出', aimin_frame: '愛民鏡框進貨', planning_bill: '企劃部開帳', storehouse: '倉庫開帳', contract: '合約', basic: '基本資料', check: '支票', card_fee: '刷卡費率', lefthand_salary: '左手薪資',
+  manual_value: '手填', manual_adjust: '調帳', manual_amort: '分攤', manual_petty: '零用金', manual_expense: '費用申請', erp_cost: 'ERP 費用單', aimin_expense: '愛民支出', aimin_frame: '愛民鏡框進貨', planning_bill: '企劃部開帳', storehouse: '倉庫開帳', contract: '合約', basic: '基本資料', check: '支票', card_fee: '刷卡費率', lefthand_salary: '左手薪資', hr_salary: '人資薪資',
 };
 
 const MARKET_BASE = process.env.MARKET_BACKEND_URL || 'https://market-backend-0544.onrender.com';
@@ -333,7 +333,7 @@ async function build(ym, store, opts = {}) {
     rentBasics(),
     opts.sales || salesMonth(ym),
     opts.checks || rentChecks(ym),
-    opts.salary || require('./salaryMonth').salaryMonth(ym),
+    opts.salary || (require('./hrLabor').useHr(ym) ? require('./hrLabor').hrLabor(ym) : require('./salaryMonth').salaryMonth(ym)),   // 12 月起人資系統（2026-12-11）
   ]);
   if (linesR.error) throw linesR.error;
   const lines = linesR.data || [];
@@ -533,7 +533,19 @@ async function build(ym, store, opts = {}) {
   // ── 薪資（2026-10-20）：左手 hrm 薪資明細，依算薪門市加總；手填值優先。勞健保（公司負擔）、二代健保左手沒有 → 手填
   const salaryInfo = sal && sal.byStore ? sal.byStore[store] || null : null;
   if (sal && sal.error) warnings.push(sal.error);
-  if (salaryInfo && !(byCode.salary || []).some((l) => l.source === 'manual_value')) {
+  // 2026-12-11 Louis：12 月起抓人資系統；公司負擔勞保／健保／勞退／二代健保併入「薪資」（不再另外手填勞健保）
+  if (sal && sal.hr) {
+    const fmt = (n) => Number(n || 0).toLocaleString();
+    if (salaryInfo && !(byCode.salary || []).some((l) => l.source === 'manual_value')) {
+      byCode.salary = (byCode.salary || []).filter((l) => l.source !== 'hr_salary' && l.source !== 'lefthand_salary').concat([{ store_erpid: store, ledger_code: 'salary', amount: salaryInfo.total, fee_ym: ym,
+        source: 'hr_salary', ref_id: `hrsal-${ym}`, ref_title: `人資薪資｜${salaryInfo.people} 人：應發 ${fmt(salaryInfo.gross)}＋公司勞保 ${fmt(salaryInfo.labor)}＋公司健保 ${fmt(salaryInfo.health)}＋勞退 ${fmt(salaryInfo.pension)}＋二代健保 ${fmt(salaryInfo.nhi2)}` }]);
+      if ((salaryInfo.no_pay || []).length) warnings.push(`人資薪資：${salaryInfo.no_pay.length} 人這個月還沒算薪（${salaryInfo.no_pay.slice(0, 5).join('、')}${salaryInfo.no_pay.length > 5 ? '…' : ''}），應發先算 0`);
+      if ((salaryInfo.missing_insured || []).length) warnings.push(`人資薪資：${salaryInfo.missing_insured.join('、')} 沒有投保薪資，公司勞健保／勞退沒算到`);
+      const draft = (sal.runs || []).filter((r) => !['locked', 'paid'].includes(r.status));
+      if (!(sal.runs || []).length) warnings.push('人資系統這個月還沒開始算薪，薪資目前只有公司勞健保／勞退');
+      else if (draft.length) warnings.push(`人資系統這個月的${draft.map((r) => (r.kind === 'second' ? '二次薪' : '一次薪')).join('、')}還是草稿，關帳前請確認`);
+    } else if (!salaryInfo && !sal.error && !(byCode.salary || []).length) warnings.push('人資系統這個月沒有這家店的人員薪資');
+  } else if (salaryInfo && !(byCode.salary || []).some((l) => l.source === 'manual_value')) {
     byCode.salary = (byCode.salary || []).filter((l) => l.source !== 'lefthand_salary').concat([{ store_erpid: store, ledger_code: 'salary', amount: salaryInfo.gross, fee_ym: ym,
       source: 'lefthand_salary', ref_id: `sal-${ym}`, ref_title: `左手薪資｜${salaryInfo.people} 人：實發 ${salaryInfo.net.toLocaleString()}＋員工自付健保 ${salaryInfo.emp_health.toLocaleString()}` }]);
   } else if (sal && !sal.error && !salaryInfo && !(byCode.salary || []).length) {
