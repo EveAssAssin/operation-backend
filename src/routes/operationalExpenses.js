@@ -89,6 +89,12 @@ router.get('/anomalies', async (req, res) => {
 // ══════════════════════════════════════════════════════════
 // (4) facts 相關（靜態 path）
 // ══════════════════════════════════════════════════════════
+// 手動新增：輸入電號／水號／用戶號／手機末碼找是哪一間（2026-12-11）
+router.get('/lookup-fact', async (req, res) => {
+  try { ok(res, await svc.lookupFacts(req.query.q)); }
+  catch (e) { fail(res, e); }
+});
+
 router.get('/facts/:category_id', async (req, res) => {
   try { ok(res, await svc.listFactsByCategory(req.params.category_id)); }
   catch (e) { fail(res, e); }

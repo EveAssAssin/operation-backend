@@ -181,7 +181,60 @@ async function getFactAllocatedMonths(factId, excludeExpenseId = null) {
   return { allocated, last, next_suggested: nextSuggested };
 }
 
+/**
+ * 手動新增時用號碼找電號（2026-12-11 Louis：掃碼沒有比較快）
+ *   輸入電號／水號／中華電信用戶號／手機號末碼（≥3 碼數字）→ 找 entity_facts.data 任何欄位的數字「結尾相同」；
+ *   ≥6 碼時「包含」也算。回傳每筆的分類、門市、對到的欄位、最後入帳月份、建議下個月、上一筆金額。
+ */
+const digitsOnly = (s) => String(s == null ? '' : s).replace(/\D/g, '');
+// 只比對「號碼」欄位：電號 meter_id、水號 water_id、用戶號 account_id、帳號 account_no、手機 full_phone／phone_no、代碼 phone_code、網路帳號 net_account；
+// 其他名字結尾是 _id／_no／phone 的新欄位也算。金額、日期、地址、密碼不比（避免 399 這種月租被當成末碼）；有 * 的遮罩號碼不比
+const ID_KEYS = new Set(['meter_id', 'water_id', 'account_id', 'account_no', 'full_phone', 'phone_no', 'phone_code', 'net_account']);
+const isIdKey = (k) => ID_KEYS.has(k) || (/(_id|_no|phone)$/.test(k) && !/pass|pwd/i.test(k));
+function matchFact(f, q) {
+  for (const [k, v] of Object.entries(f.data || {})) {
+    if (v == null || typeof v === 'object' || !isIdKey(k) || String(v).includes('*')) continue;
+    const d = digitsOnly(v);
+    if (d.length < 3) continue;
+    if (d.endsWith(q) || (q.length >= 6 && d.includes(q))) return { key: k, value: String(v) };
+  }
+  return null;
+}
+async function lookupFacts(qRaw) {
+  const q = digitsOnly(qRaw);
+  if (q.length < 3) throw new Error('請至少輸入 3 碼數字');
+  const [{ data: facts, error }, { data: cats }] = await Promise.all([
+    supabase.from('entity_facts').select('id, category_id, store_erpid, store_name, data'),
+    supabase.from('entity_fact_categories').select('id, name, icon'),
+  ]);
+  if (error) throw new Error(error.message);
+  const catMap = Object.fromEntries((cats || []).map(c => [String(c.id), c]));
+  const hits = [];
+  for (const f of facts || []) { const m = matchFact(f, q); if (m) hits.push({ ...f, matched: m }); }
+  hits.sort((a, b) => (a.matched.value.length - b.matched.value.length) || String(a.store_name || '').localeCompare(String(b.store_name || ''), 'zh-Hant'));
+  const top = hits.slice(0, 20);
+  const ids = top.map(h => h.id);
+  const last = {};
+  if (ids.length) {
+    const { data: ex } = await supabase.from('operational_expenses')
+      .select('fact_id, total_amount, entry_date, allocations:operational_expense_allocations(year_month)')
+      .in('fact_id', ids).order('entry_date', { ascending: false });
+    for (const e of ex || []) {
+      const k = String(e.fact_id); const L = last[k] || (last[k] = { months: new Set(), last_amount: null, last_entry: null });
+      if (L.last_amount == null) { L.last_amount = Number(e.total_amount); L.last_entry = e.entry_date; }
+      for (const a of e.allocations || []) if (a.year_month) L.months.add(a.year_month);
+    }
+  }
+  const nextYm = (ym) => { const [y, m] = ym.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
+  return { q, total: hits.length, items: top.map(h => {
+    const L = last[String(h.id)]; const months = L ? [...L.months].sort() : []; const lastYm = months.length ? months[months.length - 1] : null;
+    const c = catMap[String(h.category_id)] || {};
+    return { id: h.id, category_id: h.category_id, category_name: c.name || null, category_icon: c.icon || null, store_erpid: h.store_erpid, store_name: h.store_name,
+      matched: h.matched, data: h.data, last_ym: lastYm, next_suggested: lastYm ? nextYm(lastYm) : null, last_amount: L ? L.last_amount : null, last_entry: L ? L.last_entry : null };
+  }) };
+}
+
 module.exports = {
   listExpenses, getExpense, createExpense, updateExpense, deleteExpense,
-  replaceAllocations, listFactsByCategory, getFactAllocatedMonths,
+  replaceAllocations, listFactsByCategory, getFactAllocatedMonths, lookupFacts, matchFact,
 };
