@@ -80,4 +80,20 @@ router.get('/files/:id/url', auth, async (req, res) => {
   } catch (e) { bad(res, e.status || 502, e.message); }
 });
 
+// 扣繳憑單：會計師上傳（每個投保單位每年一份，重傳＝取代），人資在人資系統工資清冊頁看（2026-12-11 Louis）
+router.get('/withholding', auth, async (req, res) => {
+  try { ok(res, await PA.whList(req.acct.firm.insure_units, req.query.year)); } catch (e) { bad(res, e.status || 502, e.message); }
+});
+router.get('/withholding/:id/url', auth, async (req, res) => {
+  try { const d = await PA.whUrl(req.acct.firm.insure_units, req.params.id); await log(req, 'download_withholding', `${req.params.id} ${d.file_name || ''}`); ok(res, d); } catch (e) { bad(res, e.status || 502, e.message); }
+});
+router.post('/withholding', auth, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const d = await PA.whUpload(req.acct.firm.insure_units, { unit: b.unit, year: b.year, file: b.file, firm: req.acct.firm.name, by: req.acct.username });
+    await log(req, 'upload_withholding', `${b.unit} ${b.year} ${(b.file && b.file.name) || ''}`);
+    ok(res, d);
+  } catch (e) { bad(res, e.status || 502, e.message); }
+});
+
 module.exports = router;

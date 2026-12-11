@@ -38,6 +38,7 @@ app.use(cors({
   credentials: true,
 }));
 app.use(morgan('dev'));
+app.use('/api/accountant/withholding', express.json({ limit: '20mb' }));   // 會計師上傳扣繳憑單（10MB 檔 base64 後約 13.4MB；2026-12-11）
 app.use(express.json({
   limit: '5mb',
   // 把原始 body 留一份在 req.rawBody，給 LINE webhook 簽章驗證用
