@@ -533,12 +533,12 @@ async function build(ym, store, opts = {}) {
   // ── 薪資（2026-10-20）：左手 hrm 薪資明細，依算薪門市加總；手填值優先。勞健保（公司負擔）、二代健保左手沒有 → 手填
   const salaryInfo = sal && sal.byStore ? sal.byStore[store] || null : null;
   if (sal && sal.error) warnings.push(sal.error);
-  // 2026-12-11 Louis：12 月起抓人資系統；公司負擔勞保／健保／勞退／二代健保併入「薪資」（不再另外手填勞健保）
+  // 2026-12-11 Louis：12 月起抓人資系統；公司負擔勞保／健保／勞退併入「薪資」（不再另外手填勞健保；二代健保目前沒用）
   if (sal && sal.hr) {
     const fmt = (n) => Number(n || 0).toLocaleString();
     if (salaryInfo && !(byCode.salary || []).some((l) => l.source === 'manual_value')) {
       byCode.salary = (byCode.salary || []).filter((l) => l.source !== 'hr_salary' && l.source !== 'lefthand_salary').concat([{ store_erpid: store, ledger_code: 'salary', amount: salaryInfo.total, fee_ym: ym,
-        source: 'hr_salary', ref_id: `hrsal-${ym}`, ref_title: `人資薪資｜${salaryInfo.people} 人：應發 ${fmt(salaryInfo.gross)}＋公司勞保 ${fmt(salaryInfo.labor)}＋公司健保 ${fmt(salaryInfo.health)}＋勞退 ${fmt(salaryInfo.pension)}＋二代健保 ${fmt(salaryInfo.nhi2)}` }]);
+        source: 'hr_salary', ref_id: `hrsal-${ym}`, ref_title: `人資薪資｜${salaryInfo.people} 人：應發 ${fmt(salaryInfo.gross)}＋公司勞保 ${fmt(salaryInfo.labor)}＋公司健保 ${fmt(salaryInfo.health)}＋勞退 ${fmt(salaryInfo.pension)}` }]);
       if ((salaryInfo.no_pay || []).length) warnings.push(`人資薪資：${salaryInfo.no_pay.length} 人這個月還沒算薪（${salaryInfo.no_pay.slice(0, 5).join('、')}${salaryInfo.no_pay.length > 5 ? '…' : ''}），應發先算 0`);
       if ((salaryInfo.missing_insured || []).length) warnings.push(`人資薪資：${salaryInfo.missing_insured.join('、')} 沒有投保薪資，公司勞健保／勞退沒算到`);
       const draft = (sal.runs || []).filter((r) => !['locked', 'paid'].includes(r.status));
