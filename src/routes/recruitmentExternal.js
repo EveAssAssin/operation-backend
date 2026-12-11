@@ -75,7 +75,7 @@ function verifyEducationKey(req, res, next) {
 //   重複的 request_id 回傳 { success: true, duplicate: true, data: 既有記錄 }
 // ════════════════════════════════════════════════════════════
 router.post('/needs', verifyMarketKey, async (req, res) => {
-  const { store_erpid, store_name, total_needed, urgent_needed, note, request_id } = req.body || {};
+  const { store_erpid, store_name, total_needed, urgent_needed, note, request_id, daily_fee, applied_app, applied_name } = req.body || {};
 
   if (!store_erpid || !store_name) {
     return res.status(400).json({ success: false, message: 'store_erpid 與 store_name 為必填' });
@@ -106,8 +106,13 @@ router.post('/needs', verifyMarketKey, async (req, res) => {
         total_needed:  Number(total_needed),
         urgent_needed: Number(urgent_needed) || 0,
         note:          note || null,
-        source:        'market_api',
+        source:        Number(daily_fee) > 0 ? 'chat' : 'market_api',
         hub_message_id: request_id ? `ext-${request_id}` : null,
+        // 2026-12-11：諮詢頻道店長申請（營運部通過）→ 每天計招募費用，直到結案
+        daily_fee:     Math.max(0, Math.round(Number(daily_fee) || 0)),
+        fee_from:      Number(daily_fee) > 0 ? new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10) : null,
+        applied_app:   applied_app || null,
+        applied_name:  applied_name || null,
       })
       .select()
       .single();
@@ -364,6 +369,43 @@ router.post('/arrival', verifyEducationKey, async (req, res) => {
     console.error('[Recruitment External arrival]', e.message);
     res.status(500).json({ success: false, message: e.message });
   }
+});
+
+// ════════════════════════════════════════════════════════════
+// 2026-12-11 Louis：門市招募費用／招募廣告（諮詢頻道 → 市場部後端呼叫）
+// GET  /needs/open?store_erpid=   這家店「計費中、還沒結案」的人力需求（申請招募廣告前要有）
+// POST /ads { need_id, days(1~5), request_id, applied_app, applied_name, approved_by } → 月報「人力廣告費用」（通過那個月，每天 700）
+// ════════════════════════════════════════════════════════════
+router.get('/needs/open', verifyMarketKey, async (req, res) => {
+  try {
+    const store = String(req.query.store_erpid || '');
+    if (!store) return res.status(400).json({ success: false, message: '缺 store_erpid' });
+    const { data, error } = await supabase.from('recruitment_needs').select('id, store_erpid, store_name, total_needed, filled, status, daily_fee, fee_from, created_at')
+      .eq('store_erpid', store).neq('status', 'closed').gt('daily_fee', 0).order('created_at', { ascending: false });
+    if (error) throw error;
+    res.json({ success: true, data: data || [] });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+router.post('/ads', verifyMarketKey, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const days = Math.round(Number(b.days));
+    if (!(days >= 1 && days <= 5)) return res.status(400).json({ success: false, message: '廣告天數 1～5 天' });
+    if (b.request_id) {
+      const { data: ex } = await supabase.from('recruitment_ads').select('*').eq('request_id', String(b.request_id)).maybeSingle();
+      if (ex) return res.json({ success: true, duplicate: true, data: ex });
+    }
+    const { data: need } = await supabase.from('recruitment_needs').select('id, store_erpid, store_name, status').eq('id', String(b.need_id || '')).maybeSingle();
+    if (!need) return res.status(404).json({ success: false, message: '找不到這筆人力需求' });
+    if (need.status === 'closed') return res.status(409).json({ success: false, message: '這筆人力需求已結案，不能再申請廣告' });
+    const fee = 700;
+    const ym = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 7);
+    const { data, error } = await supabase.from('recruitment_ads').insert({ need_id: need.id, store_erpid: need.store_erpid, store_name: need.store_name, days, daily_fee: fee, amount: days * fee, report_ym: ym,
+      applied_app: b.applied_app || null, applied_name: b.applied_name || null, approved_by: b.approved_by || null, request_id: b.request_id ? String(b.request_id) : null }).select().single();
+    if (error) throw error;
+    notifyOperationStaff(`📣 招募廣告已通過\n門市：${need.store_name}\n天數：${days} 天（${(days * fee).toLocaleString()} 元，列 ${ym} 月報「人力廣告費用」）`);
+    res.json({ success: true, data });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
 module.exports = router;

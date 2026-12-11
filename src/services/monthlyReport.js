@@ -18,7 +18,7 @@ const RATIO_TARGET = { 人事: 23, 包裝: 10, 鏡片: 15, 鏡框: 12, 營運費
 const DIVIDEND_CODES = ['marketing_fund', 'depreciation'];
 const SOURCE_NAME = {
   bill: '開帳單', billing_order: '部門開帳', opex: '營運費用', recurring: '固定支出', fixed: '固定金額',
-  manual_value: '手填', manual_adjust: '調帳', manual_amort: '分攤', manual_petty: '零用金', manual_expense: '費用申請', erp_cost: 'ERP 費用單', aimin_expense: '愛民支出', aimin_frame: '愛民鏡框進貨', planning_bill: '企劃部開帳', storehouse: '倉庫開帳', contract: '合約', basic: '基本資料', check: '支票', card_fee: '刷卡費率', lefthand_salary: '左手薪資', hr_salary: '人資薪資',
+  manual_value: '手填', manual_adjust: '調帳', manual_amort: '分攤', manual_petty: '零用金', manual_expense: '費用申請', erp_cost: 'ERP 費用單', aimin_expense: '愛民支出', aimin_frame: '愛民鏡框進貨', planning_bill: '企劃部開帳', storehouse: '倉庫開帳', contract: '合約', basic: '基本資料', check: '支票', card_fee: '刷卡費率', lefthand_salary: '左手薪資', hr_salary: '人資薪資', recruit: '人力招募',
 };
 
 const MARKET_BASE = process.env.MARKET_BACKEND_URL || 'https://market-backend-0544.onrender.com';
@@ -530,6 +530,34 @@ async function build(ym, store, opts = {}) {
     byCode.card_fee = (byCode.card_fee || []).filter((l) => l.source !== 'card_fee').concat(cardFee.lines);
     if (cardFee.unset.length) warnings.push(`刷卡手續費：${cardFee.unset.map((u) => `${u.name}（${Number(u.amount).toLocaleString()}）`).join('、')} 還沒設費率`);
   }
+  // ── 人力招募費用／人力廣告費用（2026-12-11 Louis；migration 063）──────────────
+  //   招募費用：諮詢頻道店長申請、營運部通過的人力需求，每天 daily_fee（100），從通過那天算到結案前一天（沒結案＝算到今天）
+  //   廣告費用：通過那個月一次列（天數 × 700）
+  try {
+    const [yy, mm] = ym.split('-').map(Number);
+    const mFirst = `${ym}-01`, mLast = new Date(Date.UTC(yy, mm, 0)).toISOString().slice(0, 10);
+    const today = new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
+    const [{ data: needs }, { data: ads }] = await Promise.all([
+      supabase.from('recruitment_needs').select('id, total_needed, daily_fee, fee_from, closed_at, status, created_at').eq('store_erpid', store).gt('daily_fee', 0).lte('fee_from', mLast),
+      supabase.from('recruitment_ads').select('id, days, daily_fee, amount, created_at').eq('store_erpid', store).eq('report_ym', ym),
+    ]);
+    const rl = [];
+    for (const n of needs || []) {
+      const closedDay = n.closed_at ? new Date(new Date(n.closed_at).getTime() + 8 * 3600e3).toISOString().slice(0, 10) : null;
+      const from = n.fee_from > mFirst ? n.fee_from : mFirst;
+      let to = closedDay ? new Date(Date.parse(closedDay) - 864e5).toISOString().slice(0, 10) : today;   // 結案當天不算
+      if (to > mLast) to = mLast;
+      const days = to >= from ? Math.round((Date.parse(to) - Date.parse(from)) / 864e5) + 1 : 0;
+      if (!days) continue;
+      rl.push({ store_erpid: store, ledger_code: 'recruit_fee', amount: days * n.daily_fee, fee_ym: ym, source: 'recruit', ref_id: `rn-${n.id}`,
+        ref_title: `人力招募（缺 ${n.total_needed} 人）｜${from.slice(5)}～${to.slice(5)} ${days} 天 × ${n.daily_fee}${closedDay ? `，${closedDay.slice(5)} 結案` : n.status === 'closed' ? '' : '，招募中'}` });
+    }
+    for (const a of ads || []) rl.push({ store_erpid: store, ledger_code: 'recruit_ad', amount: a.amount, fee_ym: ym, source: 'recruit', ref_id: `ra-${a.id}`, ref_title: `招募廣告｜${a.days} 天 × ${a.daily_fee}` });
+    for (const code of ['recruit_fee', 'recruit_ad']) {
+      const mine = rl.filter((l) => l.ledger_code === code);
+      if (mine.length && !(byCode[code] || []).some((l) => l.source === 'manual_value')) byCode[code] = (byCode[code] || []).filter((l) => l.source !== 'recruit').concat(mine);
+    }
+  } catch (e) { warnings.push('人力招募費用讀不到：' + e.message); }
   // ── 薪資（2026-10-20）：左手 hrm 薪資明細，依算薪門市加總；手填值優先。勞健保（公司負擔）、二代健保左手沒有 → 手填
   const salaryInfo = sal && sal.byStore ? sal.byStore[store] || null : null;
   if (sal && sal.error) warnings.push(sal.error);
