@@ -96,6 +96,17 @@ router.post('/requests/:id/split', async (req, res) => { try { ok(res, await svc
 router.put('/requests/:id/split-store', async (req, res) => { try { ok(res, await svc.setSplitStore(req.params.id, (req.body || {}).code, (req.body || {}).store_erpid, req.user?.name || null)); } catch (e) { fail(res, e); } });
 router.post('/requests/:id/approve', async (req, res) => { try { ok(res, await svc.approveRequest(req.params.id, req.user?.id, (req.body || {}).accounting, req.user?.name || req.user?.member_id)); }              catch (e) { fail(res, e); } });
 router.post('/requests/:id/reject',  async (req, res) => { try { ok(res, await svc.rejectRequest(req.params.id, req.body?.reason, req.user?.id)); } catch (e) { fail(res, e); } });
+// 樂活內部備註（2026-12-11 Louis）：任何狀態都能改；廠商看不到（vendor.js INTERNAL_KEYS）
+router.patch('/requests/:id/internal-note', async (req, res) => {
+  try {
+    const note = String((req.body || {}).internal_note || '').trim().slice(0, 2000) || null;
+    const { data, error } = await require('../config/supabase').from('vendor_payment_requests')
+      .update({ internal_note: note, internal_note_by: req.user?.name || req.user?.member_id || null, internal_note_at: new Date().toISOString() })
+      .eq('id', req.params.id).select('id, internal_note, internal_note_by, internal_note_at').single();
+    if (error) throw new Error(error.message);
+    ok(res, data);
+  } catch (e) { fail(res, e); }
+});
 router.patch('/requests/:id/accounting', async (req, res) => { try { ok(res, await svc.setAccounting(req.params.id, req.body || {}, req.user?.name || req.user?.member_id)); } catch (e) { fail(res, e); } });
 router.post('/requests/:id/mark-paid', async (req, res) => { try { ok(res, await svc.markPaid(req.params.id, req.user?.id)); }                  catch (e) { fail(res, e); } });
 
