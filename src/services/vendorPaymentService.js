@@ -839,8 +839,17 @@ async function saveAllocations(request_id, rows, { actorType, actorId, actorName
 /** 上傳附件到私有 bucket（廠商／會計共用） */
 async function uploadRequestFile(request_id, { buffer, mimeType, originalName, file_type }, actorType) {
   if (!['summary', 'detail', 'invoice', 'other'].includes(file_type)) file_type = 'summary';
-  const okType = /^(image\/|application\/pdf|application\/vnd\.(ms-excel|openxmlformats-officedocument\.spreadsheetml)|text\/csv)/.test(mimeType || '');
-  if (!okType) throw new Error('只收照片、PDF、Excel、CSV');
+  // 2026-12-11 Louis：開放各類常用檔案（照片、PDF、Office、文字、壓縮檔）；看副檔名為主（手機／瀏覽器常給 octet-stream），擋執行檔
+  const extOf = (String(originalName || '').match(/\.([A-Za-z0-9]{1,6})$/) || [, ''])[1].toLowerCase();
+  const OK_EXT = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif', 'bmp', 'tif', 'tiff', 'pdf',
+    'doc', 'docx', 'xls', 'xlsx', 'xlsm', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'csv', 'txt', 'rtf',
+    'pages', 'numbers', 'key', 'zip', 'rar', '7z', 'eml', 'msg']);
+  const okMime = /^(image\/|application\/pdf|application\/(msword|vnd\.ms-|vnd\.openxmlformats-officedocument|vnd\.oasis\.opendocument)|text\/(csv|plain|rtf)|application\/(zip|x-zip-compressed|x-rar|vnd\.rar|x-7z-compressed))/.test(mimeType || '');
+  if (!(OK_EXT.has(extOf) || (okMime && !extOf))) throw new Error('不支援這種檔案。可上傳照片、PDF、Word、Excel、PowerPoint、CSV、文字檔或壓縮檔（zip、rar、7z）');
+  if (!mimeType || mimeType === 'application/octet-stream') {
+    const M = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic', heif: 'image/heif', pdf: 'application/pdf', zip: 'application/zip', csv: 'text/csv', txt: 'text/plain' };
+    mimeType = M[extOf] || 'application/octet-stream';
+  }
   const { data: req } = await supabase.from('vendor_payment_requests').select('source_id').eq('id', request_id).maybeSingle();
   if (!req) throw new Error('找不到請款單');
   const ext = (String(originalName || '').match(/\.[A-Za-z0-9]{1,6}$/) || [''])[0];
