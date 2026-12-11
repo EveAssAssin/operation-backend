@@ -49,8 +49,8 @@ async function saveFund(id, b, by) {
     if (hasOpening && !(Number(b.opening_balance) >= 0)) throw new Error('期初餘額不對');
     const { data, error } = await supabase.from('petty_cash_funds').insert({ ...row, created_by: by }).select().single();
     if (error) throw new Error(error.message);
-    // 新增帳戶時手動輸入現有餘額（2026-12-11 Louis）→ 記一筆「餘額調整」流水
-    if (hasOpening && r2(b.opening_balance) > 0) await setBalance(data.id, { balance: b.opening_balance, reason: String(b.opening_reason || '').trim() || '期初餘額', date: b.opening_date }, by);
+    // 新增金庫時可以順便填零用金帳戶餘額（2026-12-11；只記錄，不記流水）
+    if (hasOpening) await setBalance(data.id, { balance: b.opening_balance, note: String(b.opening_reason || '').trim() || '新增金庫時填的', date: b.opening_date }, by);
     return data;
   }
   if (row.name === null) throw new Error('金庫名稱不能空白');
@@ -211,10 +211,10 @@ async function voidTxn(id, reason, by) {
   return data;
 }
 
-// ── 手動輸入帳戶餘額（2026-12-11 Louis）──
-//   輸入實際餘額 → 跟系統餘額的差額記一筆流水（category＝餘額調整，多了記收入、少了記支出），一定要寫原因；不開帳、不進月報。
-//   要改回來：作廢那筆調整，或再輸入一次。
-const ADJUST = '餘額調整';
+// ── 零用金帳戶餘額（2026-12-11 Louis／營運部；migration 065）──
+//   營運部會一直補零用金，「更新帳戶餘額」只是記下零用金本子目前有多少錢：存在金庫的 account_balance*（顯示「○○零用金帳戶餘額：XXX 元」），
+//   每次更新留一列 petty_cash_account_balances。**不記流水、不影響卡片上的金額**（卡片＝收入－支出）。
+const ADJUST = '餘額調整';   // 舊版（同日早上）會記成流水的分類名，保留給查舊資料用
 async function currentBalance(fundId) {
   const { data, error } = await supabase.from('petty_cash_txns').select('direction, amount').eq('fund_id', fundId).is('void_at', null);
   if (error) throw new Error(error.message);
@@ -225,20 +225,21 @@ async function setBalance(fundId, b, by) {
   if (!fund) throw new Error('找不到金庫');
   if (!fund.is_active) throw new Error('這個金庫已停用');
   if (b.balance === undefined || b.balance === null || String(b.balance).trim() === '' || !Number.isFinite(Number(b.balance))) throw new Error('請輸入帳戶餘額');
-  const target = r2(b.balance);
-  if (target < 0) throw new Error('餘額不能是負的');
-  const reason = String(b.reason || '').trim();
-  if (!reason) throw new Error('請填寫更新餘額的原因');
+  const bal = r2(b.balance);
+  if (bal < 0) throw new Error('餘額不能是負的');
   const date = DATE.test(String(b.date || '')) ? b.date : new Date(Date.now() + 8 * 3600e3).toISOString().slice(0, 10);
-  const cur = await currentBalance(fund.id);
-  const diff = r2(target - cur);
-  if (!diff) throw new Error(`餘額沒有變（現在就是 ${cur}）`);
-  const { data, error } = await supabase.from('petty_cash_txns').insert({
-    fund_id: fund.id, txn_date: date, direction: diff > 0 ? 'in' : 'out', amount: Math.abs(diff),
-    category: ADJUST, description: `${reason}（餘額 ${cur} → ${target}）`.slice(0, 500), handled_by: by, post_to_ledger: false, created_by: by,
-  }).select().single();
+  const note = String(b.note || b.reason || '').trim().slice(0, 300) || null;
+  const now = new Date().toISOString();
+  const { error: e1 } = await supabase.from('petty_cash_account_balances').insert({ fund_id: fund.id, balance: bal, balance_date: date, note, created_by: by });
+  if (e1) throw new Error(e1.message);
+  const { data, error } = await supabase.from('petty_cash_funds').update({ account_balance: bal, account_balance_date: date, account_balance_note: note, account_balance_by: by, account_balance_at: now }).eq('id', fund.id).select().single();
   if (error) throw new Error(error.message);
-  return { ...data, before: cur, after: target };
+  return { fund: data, before: fund.account_balance == null ? null : r2(fund.account_balance), after: bal };
+}
+async function balanceHistory(fundId) {
+  const { data, error } = await supabase.from('petty_cash_account_balances').select('*').eq('fund_id', fundId).order('created_at', { ascending: false }).limit(50);
+  if (error) throw new Error(error.message);
+  return data || [];
 }
 
-module.exports = { listFunds, saveFund, listTxns, createTxn, updateTxn, voidTxn, setBalance, currentBalance, ADJUST };
+module.exports = { listFunds, saveFund, listTxns, createTxn, updateTxn, voidTxn, setBalance, balanceHistory, currentBalance, ADJUST };
