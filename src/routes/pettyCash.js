@@ -2,6 +2,7 @@
 //   GET    /api/petty-cash/funds[?all=1]           金庫清單＋餘額
 //   POST   /api/petty-cash/funds                    新增金庫
 //   PATCH  /api/petty-cash/funds/:id                修改／停用
+//   POST   /api/petty-cash/funds/:id/balance        手動輸入帳戶餘額 {balance, reason, date} → 差額記一筆「餘額調整」流水（要寫原因）
 //   GET    /api/petty-cash/txns?fund_id=&from=&to=&direction=&keyword=&include_void=1
 //   POST   /api/petty-cash/txns                     新增收入／支出（支出可同步開帳列入門市月報）
 //   PATCH  /api/petty-cash/txns/:id                 改說明類欄位
@@ -35,6 +36,7 @@ router.get('/subjects', view, async (req, res) => {
 });
 router.get('/funds', view, async (req, res) => { try { ok(res, await svc.listFunds({ all: req.query.all === '1' })); } catch (e) { bad(res, e); } });
 router.post('/funds', edit, async (req, res) => { try { ok(res, await svc.saveFund(null, req.body || {}, who(req))); } catch (e) { bad(res, e); } });
+router.post('/funds/:id/balance', edit, async (req, res) => { try { ok(res, await svc.setBalance(req.params.id, req.body || {}, who(req))); } catch (e) { bad(res, e); } });   // 手動輸入帳戶餘額 {balance, reason, date}（2026-12-11）
 router.patch('/funds/:id', edit, async (req, res) => { try { ok(res, await svc.saveFund(req.params.id, req.body || {}, who(req))); } catch (e) { bad(res, e); } });
 
 router.get('/txns', view, async (req, res) => {
