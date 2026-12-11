@@ -88,6 +88,7 @@ app.use('/api/chi-vendors', authenticate, require('./routes/chiVendors'));
 
 // 廠商後台入口（獨立 JWT，不共用 SSO）
 app.use('/api/vendor', require('./routes/vendor'));
+app.use('/api/accountant', require('./routes/accountant'));   // 會計師入口（獨立 JWT；鎖定的工資清冊＋勞保 e化網檔，2026-12-11）
 
 // 支票紀錄系統（需登入）
 app.use('/api/checks', require('./routes/checks'));
@@ -100,6 +101,7 @@ app.use('/api/recruitment/external', require('./routes/recruitmentExternal'));
 app.use('/api/recruitment', authenticate, require('./routes/recruitment'));
 app.use('/api/hr-tool', authenticate, require('./routes/hrTool'));
 app.use('/api/processing', require('./routes/processing'));   // 加工中心開帳（獨立帳密＋營運部帳號，2026-10-20）
+app.use('/api/accounting-firms', authenticate, require('./routes/accountingFirms'));   // 廠商管理 → 會計事務所（2026-12-11）
 app.use('/api/vendor-manage', authenticate, require('./routes/vendorManage'));   // 營運管理 → 廠商管理（2026-10-20）   // 人事工具：離職後續（2026-10-20）
 
 // 業績系統活動模組（需登入）
