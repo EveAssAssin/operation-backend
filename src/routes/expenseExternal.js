@@ -3,6 +3,7 @@
 //   GET  /api/external/expense/meta                → 開帳單位、差旅費科目、投保單位清單
 //   GET  /api/external/expense/employee?erpid=&app_number= → 人資系統的投保單位
 //   POST /api/external/expense/post                → 審核通過：入月報＋二次薪加項
+//   POST /api/external/expense/sms-fee             → 簡訊群發成功則數 × 1.5 入月報（廣告費 › 簡訊發送）
 //   POST /api/external/expense/unpost              → 撤回
 //   POST /api/external/expense/vouchers            → 開報帳憑證（黏存單／支出證明單）
 //   GET  /api/external/expense/vouchers/:id        → 看一張（含單據簽名網址，列印用）
@@ -22,6 +23,7 @@ const w = (fn) => async (req, res) => { try { res.json({ success: true, data: aw
 router.get('/meta', w(() => X.meta()));
 router.get('/employee', w((req) => X.employee(req.query || {})));
 router.post('/post', w((req) => X.post(req.body || {})));
+router.post('/sms-fee', w((req) => X.postSms(req.body || {})));   // 市場部店長簡訊群發 → 月報「廣告費 › 簡訊發送」（2026-12-15）
 router.post('/unpost', w((req) => X.unpost(String((req.body || {}).ref || ''), (req.body || {}).by)));
 router.post('/vouchers', w((req) => X.voucher(req.body || {})));
 router.get('/vouchers/:id', w((req) => X.getVoucher(req.params.id)));

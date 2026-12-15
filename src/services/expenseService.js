@@ -88,6 +88,37 @@ async function post(b) {
   return { entry_id: e.id, report_ym: e.report_ym, store_name: st.name, subject: s.name, ledger_code: s.ledger_code, shifted, payroll: pay };
 }
 
+/** 簡訊群發費用（2026-12-15 Louis）：市場部店長簡訊群發成功後 → 該店當月月報「廣告費 › 簡訊發送」，成功則數 × 單價（1.5）。
+ *  b：{ ref:'market-sms:<id>', store_erpid, ym, count, unit, by, note }。同一個 ref 再送＝改金額（作廢舊的再寫）；當月已關帳就順延到下個開帳月 */
+const SMS_SUBJECT = '簡訊發送';
+async function postSms(b) {
+  const ref = String(b.ref || '').slice(0, 120);
+  if (!/^market-sms:\d+$/.test(ref)) throw new Error('ref 不對');
+  if (!YM.test(String(b.ym || ''))) throw new Error('月份不對');
+  const count = Math.round(Number(b.count));
+  const unit = Number(b.unit);
+  if (!(count > 0) || count > 500) throw new Error('則數要 1～500');
+  if (!(unit > 0) || unit > 10) throw new Error('單價不對');
+  const amount = Math.round(count * unit * 100) / 100;
+  const st = (await stores()).find((x) => x.erpid === String(b.store_erpid || ''));
+  if (!st) throw new Error('開帳單位不對');
+  const s = (await LS.all(true)).find((x) => x.name === SMS_SUBJECT && x.ledger_code === 'ad_budget' && x.is_active);
+  if (!s) throw new Error('找不到會計科目「廣告費 › 簡訊發送」（migration 066）');
+  const { data: old } = await supabase.from('ledger_manual_entries').select('id, store_erpid, report_ym').eq('expense_ref', ref).is('void_at', null);
+  for (const o of old || []) if (await LP.isClosed(o.store_erpid, o.report_ym)) throw new Error(`這筆已經列在 ${o.report_ym} 月報且已關帳，不能再改`);
+  const ym = await LP.openYm(st.erpid, b.ym);
+  const now = new Date().toISOString();
+  if (old && old.length) await supabase.from('ledger_manual_entries').update({ void_at: now, void_by: b.by || 'market' }).in('id', old.map((o) => o.id));
+  const reason = `${SMS_SUBJECT}｜${count} 則 × ${unit} 元｜${String(b.note || '').replace(/\s+/g, ' ')}`.slice(0, 300);
+  const { data: e, error } = await supabase.from('ledger_manual_entries').insert({
+    entry_type: 'expense', store_erpid: st.erpid, report_ym: ym, fee_ym: ym, ledger_code: s.ledger_code, subject_id: s.id, amount,
+    vendor: null, reason, files: [], created_by: String(b.by || 'market').slice(0, 60), expense_ref: ref,
+  }).select('id, report_ym').single();
+  if (error) throw new Error('列入月報失敗：' + error.message);
+  try { require('./monthlyReport').clearBookCache && require('./monthlyReport').clearBookCache(); } catch { /* ignore */ }
+  return { entry_id: e.id, report_ym: e.report_ym, store_name: st.name, amount, shifted: ym !== b.ym ? `${st.name} ${b.ym} 已關帳 → 改列 ${ym}` : null };
+}
+
 async function unpost(ref, by) {
   const { data: old } = await supabase.from('ledger_manual_entries').select('id, store_erpid, report_ym').eq('expense_ref', ref).is('void_at', null);
   for (const o of old || []) if (await LP.isClosed(o.store_erpid, o.report_ym)) throw new Error(`已列入 ${o.report_ym} 月報且已關帳，不能撤回`);
@@ -225,4 +256,4 @@ async function payrollUnadjust(source) {
   return payroll('DELETE', `/pay-adjustments?source=${encodeURIComponent(source)}`);
 }
 
-module.exports = { payrollAdjust, payrollUnadjust, meta, employee, post, unpost, voucher, getVoucher, listVouchers, voidVoucher, words };
+module.exports = { postSms, payrollAdjust, payrollUnadjust, meta, employee, post, unpost, voucher, getVoucher, listVouchers, voidVoucher, words };
