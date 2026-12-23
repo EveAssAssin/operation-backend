@@ -635,7 +635,8 @@ async function build(ym, store, opts = {}) {
   if (gS.amount == null) warnings.push('眼鏡業績系統拿不到（ERP／愛民系統都沒資料）');
   if (receiptTotal == null) warnings.push(`總真實實收還沒填（帳面實收 ${bookTotal == null ? '—' : bookTotal.toLocaleString()}）`);
   const apiIn = revenue.api_pay.amount || 0;
-  const totalIn = (receiptTotal || 0) + apiIn + extraIn;   // 算獲利用（含 API 支付、自訂收入）
+  // 算獲利用＝總真實實收＋自訂收入。API 支付、儲值收款都不加（2026-12-23 會計：總實收已經處理過，再加一次總盈餘會多出一筆 API；8 月以前試算表匯入的月份本來就沒加）
+  const totalIn = (receiptTotal || 0) + extraIn;
 
   // 實收差：會計確認收到的錢 vs 帳上業績；差到 gap_alert_pct（預設 10%）要特別關注（只看合計）
   const gapOf = (label, sales, receipt) => {
@@ -695,12 +696,12 @@ async function build(ym, store, opts = {}) {
       bad_debt: salesTotal == null || bookTotal == null ? null : r0(salesTotal - bookTotal),
       left_total: leftTotal, right_total: rightTotal, total_out: totalOut,
       glasses_out: glassesOut, contact_out: contactOut,
-      glasses_profit: glassesIn - glassesOut, contact_profit: contactIn + apiIn - contactOut, profit,
-      // 成本率：藥拋 ÷ 藥拋實收（含 API 支付），其他 ÷ 總實收；淨利率＝盈餘 ÷ 總實收
+      glasses_profit: glassesIn - glassesOut, contact_profit: contactIn - contactOut, profit,
+      // 成本率：藥拋 ÷ 藥拋實收，其他 ÷ 總實收；淨利率＝盈餘 ÷ 總實收
       ratio: (() => {
         const sum = [...left, ...right].flatMap((g) => g.rows).reduce((o, r) => { if (r.ratio_group) o[r.ratio_group] = (o[r.ratio_group] || 0) + r.amount; return o; }, {});
         const pct = (v, base) => (base ? Math.round((v / base) * 1000) / 10 : null);
-        const o = Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, pct(v, k === '藥拋' ? contactIn + apiIn : totalIn)]));
+        const o = Object.fromEntries(Object.entries(sum).map(([k, v]) => [k, pct(v, k === '藥拋' ? contactIn : totalIn)]));
         o['淨利'] = pct(profit, totalIn);
         return o;
       })(),

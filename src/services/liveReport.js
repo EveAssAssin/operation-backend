@@ -88,7 +88,7 @@ async function buildStore(store, ym, day, ctx) {
   const collect = hs > 0 ? Math.min(1.3, Math.max(0.6, hi / hs)) : 1;
   const coverage0 = receipt > 0 ? orderRev / receipt : (orderRev > 0 ? 1 : 0);
   let incomeBasis = 'receipt';
-  let incomeMtd = receipt + (Number(rt.api_in) || 0) + (Number(rt.extra_in) || 0);
+  let incomeMtd = receipt + (Number(rt.extra_in) || 0);
   if (rt.receipt_total == null && coverage0 >= 0.5 && orderRev > 0) { incomeMtd = orderRev * collect; incomeBasis = 'orders'; }
   // 月底占比：去年同月到這一天的累計業績占比
   let share = d / n, curve = 'days';
