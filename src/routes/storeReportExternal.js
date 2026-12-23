@@ -8,6 +8,9 @@
 //   GET  /api/external/store-report/billing?store=&ym=[&fresh=1]  開帳資訊（店長工具，2026-12-02：各部門開帳＋帳單品項，不給原始帳單）
 //   GET  /api/external/store-report/investor?app=…              股東（投資管理，2026-10-20）：有股份的門市＋已關帳月份
 //   GET  /api/external/store-report/investor/report?app=&store=&ym=  股東看一份已關帳月報（金額＋自己的分配）
+//   GET  /api/external/store-report/close/pending?app=            等關帳的月報（2026-12-23；只有總經理，app 由市場部驗過簽章後帶）
+//   GET  /api/external/store-report/close/preview?app=&store=&ym=  關帳前看一份（現在的數字＋提醒）
+//   POST /api/external/store-report/close {app, by, action: close|return, store, ym, seen, reason}
 //   股東身分＝門市基礎設定的 store_shareholders（只能挑左手「股東」部門的人）；app 由呼叫端（市場部）驗過憑證後帶
 const express = require('express');
 const crypto = require('crypto');
@@ -168,6 +171,34 @@ router.get('/live', async (req, res) => {
   if (!store) return bad(res, '缺 store');
   try { const d = await require('../services/liveReport').latest(store, YM.test(String(req.query.ym || '')) ? req.query.ym : null); res.json({ success: true, data: d }); }
   catch (e) { bad(res, e.message, 500); }
+});
+
+// ── 關帳審核（2026-12-23 Louis）：總經理從諮詢頻道審核卡進市場部 /month-close，看過按關帳 ──
+const MC = require('../services/monthClose');
+router.use('/close', (req, res, next) => (String(req.query.app || (req.body || {}).app || '') === MC.CLOSE_APPROVER ? next() : bad(res, '關帳審核只有總經理可以看', 403)));
+router.get('/close/pending', async (req, res) => {
+  try { res.json({ success: true, data: await MC.pending() }); } catch (e) { bad(res, e.message, 500); }
+});
+router.get('/close/preview', async (req, res) => {
+  const store = String(req.query.store || ''), ym = String(req.query.ym || '');
+  if (!store || !YM.test(ym)) return bad(res, '缺門市／月份');
+  try {
+    const { data: rep, error } = await supabase.from('store_month_reports').select('*').eq('store_erpid', store).eq('ym', ym).maybeSingle();
+    if (error) throw error;
+    const closed = !!(rep && rep.status === 'closed' && rep.snapshot);
+    const d = closed ? rep.snapshot : await require('../services/monthlyReport').build(ym, store);
+    res.json({ success: true, data: { ...managerView(d, rep || {}), closed: true, status: rep ? rep.status : 'draft', warnings: d.warnings || [], seen: { total_in: r0(d.totals.total_in), total_out: r0(d.totals.total_out) } } });
+  } catch (e) { bad(res, e.message, 500); }
+});
+router.post('/close', async (req, res) => {
+  const b = req.body || {};
+  if (!['close', 'return'].includes(b.action)) return bad(res, 'action 要是 close／return');
+  if (b.action === 'close' && !b.seen) return bad(res, '請先打開月報看過再關帳');
+  try {
+    const [r] = await MC.setStatus({ ym: b.ym, stores: [String(b.store || '')].filter(Boolean), action: b.action, reason: b.reason, seen: b.seen, by: b.by, app: b.app });
+    if (!r.ok) return bad(res, r.error || r.skip, 409);
+    res.json({ success: true });
+  } catch (e) { bad(res, e.message, e.status || 500); }
 });
 
 module.exports = router;

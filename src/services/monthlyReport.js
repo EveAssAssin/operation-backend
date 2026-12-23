@@ -791,7 +791,7 @@ async function overview(ym) {
       const s = list[i++];
       try {
         const r = snaps[String(s.store_erpid)] ? { ...snaps[String(s.store_erpid)], status: 'closed' } : await build(ym, s.store_erpid, { market: mkt, aimin, planning, storehouse, contracts, sales });
-        out.push({ store: s.store_erpid, store_name: s.store_name, status: r.status, total_in: r.totals.total_in, total_out: r.totals.total_out, profit: r.totals.profit,
+        out.push({ store: s.store_erpid, store_name: s.store_name, status: r.status, requested: !!(r.report && r.report.close_request_ref), total_in: r.totals.total_in, total_out: r.totals.total_out, profit: r.totals.profit,
           sales_total: r.totals.sales_total, receipt_total: r.totals.receipt_filled ? r.totals.receipt_total : null,
           glasses_sales: r.totals.glasses_sales != null ? r.totals.glasses_sales : (r.revenue.glasses_sales ? r.revenue.glasses_sales.amount : null),
           contact_sales: r.totals.contact_sales != null ? r.totals.contact_sales : (r.revenue.contact_sales ? r.revenue.contact_sales.amount : null),

@@ -120,24 +120,9 @@ async function applyAck(p, by) {
   for (const it of p.items || []) { try { if (!it.store || !YM.test(String(it.ym)) || !it.rule_key) throw new Error('缺門市／月份／規則'); const { error } = await supabase.from('ledger_audit_acks').upsert({ store_erpid: String(it.store), ym: it.ym, rule_key: it.rule_key, status: ['ok', 'fixed', 'follow'].includes(it.status) ? it.status : 'ok', note: it.note ? String(it.note).slice(0, 500) : null, created_by: by }, { onConflict: 'store_erpid,ym,rule_key' }); if (error) throw error; out.push({ ...it, ok: true }); } catch (err) { out.push({ ...it, error: err.message }); } }
   return out;
 }
-async function applyStatus(p, by, role) {
-  const ym = String(p.ym || ''), action = String(p.action || ''); if (!YM.test(ym)) throw new Error('月份要是 YYYY-MM');
-  if ((action === 'close' || action === 'reopen') && role !== 'super_admin') throw new Error('關帳／重開只有最高管理者可以確認');
-  if (action === 'reopen' && !String(p.reason || '').trim()) throw new Error('重開要寫原因');
-  const now = new Date().toISOString(); const out = [];
-  const stores = (p.stores || []).map(String);
-  const { data: cur } = await supabase.from('store_month_reports').select('store_erpid, status, snapshot->imported').eq('ym', ym).in('store_erpid', stores);
-  const st = Object.fromEntries((cur || []).map((r) => [r.store_erpid, r.status])); const imp = Object.fromEntries((cur || []).map((r) => [r.store_erpid, !!r.imported]));
-  for (const store of stores) {
-    const s0 = st[store] || 'draft';
-    try {
-      if (action === 'submit') { if (s0 !== 'draft') { out.push({ store, skip: `目前是 ${s0}` }); continue; } await supabase.from('store_month_reports').upsert({ store_erpid: store, ym, status: 'review', submitted_by: by, submitted_at: now, updated_at: now }, { onConflict: 'store_erpid,ym' }); }
-      else if (action === 'close') { if (s0 === 'closed') { out.push({ store, skip: '已關帳' }); continue; } const snap = await MR.build(ym, store, { withLines: true }); snap.snapshot_at = now; await supabase.from('store_month_reports').upsert({ store_erpid: store, ym, status: 'closed', snapshot: snap, closed_by: by, closed_at: now, updated_at: now }, { onConflict: 'store_erpid,ym' }); }
-      else { if (s0 !== 'closed') { out.push({ store, skip: `目前是 ${s0}` }); continue; } if (imp[store]) { out.push({ store, skip: '試算表匯入的月份不能重開' }); continue; } await supabase.from('store_month_reports').update({ status: 'draft', reopened_by: by, reopened_at: now, reopen_reason: String(p.reason).slice(0, 500), updated_at: now }).eq('store_erpid', store).eq('ym', ym); }
-      out.push({ store, ok: true });
-    } catch (e) { out.push({ store, error: e.message }); }
-  }
-  return out;
+async function applyStatus(p, user) {
+  if (p.action !== 'submit' && user.role !== 'super_admin') throw new Error('關帳／重開只有最高管理者可以確認');
+  return require('./monthClose').setStatus({ ym: p.ym, stores: p.stores || [], action: p.action, reason: p.reason, by: user.name || user.member_id, app: user.member_id });
 }
 
 async function apply(id, user) {
@@ -151,7 +136,7 @@ async function apply(id, user) {
     else if (o.kind === 'void') result = await applyVoid(p, by);
     else if (o.kind === 'fixed') result = await applyFixed({ ...p, reason: o.reason }, by);
     else if (o.kind === 'ack') result = await applyAck(p, by);
-    else if (o.kind === 'status') result = await applyStatus(p, by, role);
+    else if (o.kind === 'status') result = await applyStatus(p, user);
     else if (o.kind === 'subject') result = await LS.create({ ledger_code: p.ledger_code, name: p.name, note: p.note }, by);
     else throw new Error('不認識的動作單類型 ' + o.kind);
     const failed = Array.isArray(result) ? result.filter((r) => r.error) : [];
