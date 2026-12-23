@@ -41,8 +41,8 @@ async function forStore(store, ym, { fresh } = {}) {
     for (const l of r.lines || []) { if (!SKIP_SOURCES.has(l.source) && Number(l.amount)) lines.push({ ...l, ledger_code: l.ledger_code || r.code, account: r.name }); }
   }
   // 帳單品項（只給這家店的那幾行；不給附件）
-  const billIds = [...new Set(lines.filter((l) => l.source === 'bill').map((l) => Number(l.ref_id)).filter(Boolean))];
-  const orderIds = [...new Set(lines.filter((l) => l.source === 'billing_order').map((l) => Number(l.ref_id)).filter(Boolean))];
+  const billIds = [...new Set(lines.filter((l) => l.source === 'bill').map((l) => l.ref_id).filter(Boolean))];
+  const orderIds = [...new Set(lines.filter((l) => l.source === 'billing_order').map((l) => l.ref_id).filter(Boolean))];
   const [{ data: bills }, { data: orders }] = await Promise.all([
     billIds.length ? supabase.from('bills').select('id, title, period, items, received_at, submitted_at, created_at').in('id', billIds) : { data: [] },
     orderIds.length ? supabase.from('billing_orders').select('id, order_id, items, remark, signed_at, created_at').in('id', orderIds) : { data: [] },

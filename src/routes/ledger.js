@@ -73,6 +73,11 @@ router.get('/overview', async (req, res) => {
   try { res.json({ success: true, data: await MR.overview(String(req.query.ym || '')) }); } catch (e) { fail(res, e); }
 });
 
+// 月報一筆明細的底層內容（2026-12-23；services/ledgerLineDetail.js）
+router.get('/line-detail', async (req, res) => {
+  try { res.json({ success: true, data: await require('../services/ledgerLineDetail').detail(req.query, { photos: LV.canSee(req.user) }) }); } catch (e) { fail(res, e); }
+});
+
 router.get('/report', async (req, res) => {
   try {
     const ym = String(req.query.ym || ''), store = String(req.query.store || '');
