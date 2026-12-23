@@ -15,7 +15,7 @@
 //   POST /api/ledger/report/retained                  保留盈餘金額（null＝照預設比例）
 //   GET/POST/DELETE /api/ledger/fixed                 每店固定金額（行銷基金、折舊）
 //   POST /api/ledger/report/status                    關帳流程 {ym, stores:[…]|'all', action: submit|request|close|return|reopen, reason}
-//     submit＝月報完成、request＝發送關帳審核到諮詢頻道（billing 編輯）；close／return／reopen＝只有 super_admin；關帳存整份快照、之後數字凍結
+//     submit＝月報完成、request＝發送關帳審核到諮詢頻道、return＝取消完成退回整理中（billing 編輯，2026-12-23 開放）；close／reopen＝只有 super_admin；關帳存整份快照、之後數字凍結
 //   GET  /api/ledger/audit?ym=2026-09[&fresh=1]       查帳提醒（全部門市；services/monthlyAudit.js）
 //   POST /api/ledger/audit/ack                        會計標記：確認沒問題／已處理／要追（{store, ym, rule_key, status, note}）
 //   DELETE /api/ledger/audit/ack/:id                  取消標記
@@ -443,7 +443,7 @@ const isBoss = (req) => req.user && req.user.role === 'super_admin';
 router.post('/report/status', canEdit, async (req, res) => {
   try {
     const b = req.body || {}, action = String(b.action || ''), ym = String(b.ym || '');
-    if (!['submit', 'request'].includes(action) && !isBoss(req)) return bad(res, '關帳／重開只有最高管理者可以做', 403);
+    if (!['submit', 'request', 'return'].includes(action) && !isBoss(req)) return bad(res, '關帳／重開只有最高管理者可以做', 403);
     const results = await MC.setStatus({ ym, stores: b.stores, action, reason: b.reason, by: who(req), app: req.user.member_id });
     res.json({ success: true, data: { action, ym, results, done: results.filter((x) => x.ok).length } });
   } catch (e) { if (e.status) return bad(res, e.message, e.status); fail(res, e); }

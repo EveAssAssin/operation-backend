@@ -39,4 +39,7 @@ test('退回要寫原因、清掉送審；重開後可以重送', async () => {
   await run('return', ['A'], { reason: '租金不對' });
   assert.equal(rows['2026-10|A'].status, 'draft'); assert.equal(rows['2026-10|A'].close_request_ref, null);
   assert.equal(sent[0][1].returned, true); assert.equal(sent[0][1].note, '租金不對'); assert.equal(sent[0][1].submitter_app, '1');
+  await run('submit', ['A']); await run('return', ['A'], { reason: '還沒送審就取消完成' });      // 沒送過審核 → 不動諮詢頻道
+  assert.equal(rows['2026-10|A'].status, 'draft'); assert.equal(sent.length, 1);
+  assert.ok((await run('submit', ['A']))[0].ok);
 });
