@@ -18,8 +18,9 @@ fake('../src/config/supabase', { from: q, rpc: q });
 const MR = require('../src/services/monthlyReport');
 test('總盈餘＝總實收−總支出：API 支付、儲值收款都不加；眼鏡＋藥拋＝總', async () => {
   const cashflow = { apipay: 52835, total: 0, by: [], book: { glasses: 800000, contact: 200000, total: 1000000, split: true } };
-  const { totals: t } = await MR.build('2026-10', '120096', { market: { stores: { 120096: { cashflow } }, cats: {} }, aimin: { byStore: {} }, planning: { byStore: {}, issues: [] }, storehouse: { byStore: {} }, contracts: [], sales: { stores: {} }, salary: { byStore: {} } });
+  const { totals: t } = await MR.build('2026-10', '120096', { market: { stores: { 120096: { cashflow } }, cats: {} }, aimin: { byStore: {} }, planning: { byStore: {}, issues: [] }, storehouse: { byStore: {} }, contracts: [], sales: { stores: { 120096: { total: 1036543, contact_lens: 147475, care: 785 } } }, salary: { byStore: {} } });
   assert.strictEqual(t.total_in, 1049029); assert.strictEqual(t.total_out, 930078); assert.strictEqual(t.profit, 118951);
+  assert.strictEqual(t.contact_in, 148260); assert.strictEqual(t.glasses_in, 900769);   // 會計的拆法：藥拋＝隱眼業績、眼鏡＝總實收−藥拋
   assert.strictEqual(t.glasses_in + t.contact_in, t.total_in); assert.strictEqual(t.glasses_profit + t.contact_profit, t.profit);
   assert.strictEqual(t.contact_profit, t.contact_in - t.contact_out);
 });

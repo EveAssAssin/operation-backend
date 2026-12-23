@@ -602,7 +602,8 @@ async function build(ym, store, opts = {}) {
   };
   // ── 真實實收（2026-10-21 營運：只填一格「總真實實收」）──
   //    receipt_total 有填＝用它；沒填但有舊的眼鏡／隱眼兩格（9 月從試算表填的）＝兩格相加
-  //    眼鏡／隱眼各自多少只拿來算分店損益與成本率：舊兩格照填的、只有總數就照帳面實收（沒有再照業績）比例拆
+  //    眼鏡／隱眼各自多少只拿來算分店損益與成本率：舊兩格照填的；只有總數就照會計的拆法（2026-12-23）——藥拋實收＝隱眼業績，眼鏡實收＝總實收−藥拋
+  //    （8 月以前試算表匯入的也是這樣拆）；拿不到隱眼業績才照帳面眼鏡實收的比例拆
   const salesTotal = gS.amount == null && cS.amount == null ? null : r0((gS.amount || 0) + (cS.amount || 0));
   const legG = filled('glasses_receipt') ? r0(val('glasses_receipt')) : null;
   const legC = filled('contact_receipt') ? r0(val('contact_receipt')) : null;
@@ -612,6 +613,7 @@ async function build(ym, store, opts = {}) {
   let glassesIn = 0, contactIn = 0, splitBy = null;
   if (receiptTotal != null) {
     if (!totFilled) { glassesIn = legG || 0; contactIn = legC || 0; splitBy = 'legacy'; }
+    else if (cS.amount != null) { contactIn = Math.min(cS.amount, receiptTotal); glassesIn = receiptTotal - contactIn; splitBy = 'contact_sales'; }
     else {
       const share = bookTotal ? (bookG || 0) / bookTotal : (salesTotal ? (gS.amount || 0) / salesTotal : 1);
       splitBy = bookTotal ? 'book' : (salesTotal ? 'sales' : 'all_glasses');
