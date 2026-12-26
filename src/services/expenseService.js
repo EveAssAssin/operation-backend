@@ -104,19 +104,41 @@ async function postSms(b) {
   if (!st) throw new Error('開帳單位不對');
   const s = (await LS.all(true)).find((x) => x.name === SMS_SUBJECT && x.ledger_code === 'ad_budget' && x.is_active);
   if (!s) throw new Error('找不到會計科目「廣告費 › 簡訊發送」（migration 066）');
-  const { data: old } = await supabase.from('ledger_manual_entries').select('id, store_erpid, report_ym').eq('expense_ref', ref).is('void_at', null);
+  const r = await postLine({ ref, ym: b.ym, st, s, amount, by: b.by, reason: `${SMS_SUBJECT}｜${count} 則 × ${unit} 元｜${String(b.note || '').replace(/\s+/g, ' ')}` });
+  return { ...r, amount };
+}
+
+/** DM 印製（2026-12-26 Louis）：市場部諮詢頻道「DM 申請」通過時填總金額 → 該店當月月報「企劃品 › DM 印製」（跟企劃平台開的 DM 同一格）。
+ *  b：{ ref:'market-dm:<id>', store_erpid, ym, qty, amount, by, note }。同一個 ref 再送＝改金額 */
+const DM_SUBJECT = 'DM 印製';
+async function postDm(b) {
+  const ref = String(b.ref || '').slice(0, 120);
+  if (!/^market-dm:\d+$/.test(ref)) throw new Error('ref 不對');
+  if (!YM.test(String(b.ym || ''))) throw new Error('月份不對');
+  const qty = Number(b.qty), amount = Number(b.amount);
+  if (!Number.isInteger(qty) || qty < 1) throw new Error('張數不對');
+  if (!Number.isInteger(amount) || amount < 1 || amount > 500000) throw new Error('金額不對');
+  const st = (await stores()).find((x) => x.erpid === String(b.store_erpid || ''));
+  if (!st) throw new Error('開帳單位不對');
+  const s = (await LS.all(true)).find((x) => x.name === DM_SUBJECT && x.ledger_code === 'planning_goods' && x.is_active);
+  if (!s) throw new Error('找不到會計科目「企劃品 › DM 印製」（migration 068）');
+  return postLine({ ref, ym: b.ym, st, s, amount, by: b.by, reason: `${DM_SUBJECT}｜${qty} 張｜${String(b.note || '').replace(/\s+/g, ' ')}` });
+}
+
+/** 市場部自動入帳共用：同一個 ref 先作廢舊的再寫；當月已關帳順延到下個沒關帳的月份 */
+async function postLine({ ref, ym: want, st, s, amount, reason, by }) {
+  const { data: old, error: e0 } = await supabase.from('ledger_manual_entries').select('id, store_erpid, report_ym').eq('expense_ref', ref).is('void_at', null);
+  if (e0) throw new Error('讀不到月報：' + e0.message);
   for (const o of old || []) if (await LP.isClosed(o.store_erpid, o.report_ym)) throw new Error(`這筆已經列在 ${o.report_ym} 月報且已關帳，不能再改`);
-  const ym = await LP.openYm(st.erpid, b.ym);
-  const now = new Date().toISOString();
-  if (old && old.length) await supabase.from('ledger_manual_entries').update({ void_at: now, void_by: b.by || 'market' }).in('id', old.map((o) => o.id));
-  const reason = `${SMS_SUBJECT}｜${count} 則 × ${unit} 元｜${String(b.note || '').replace(/\s+/g, ' ')}`.slice(0, 300);
+  const ym = await LP.openYm(st.erpid, want);
+  if (old && old.length) await supabase.from('ledger_manual_entries').update({ void_at: new Date().toISOString(), void_by: by || 'market' }).in('id', old.map((o) => o.id));
   const { data: e, error } = await supabase.from('ledger_manual_entries').insert({
     entry_type: 'expense', store_erpid: st.erpid, report_ym: ym, fee_ym: ym, ledger_code: s.ledger_code, subject_id: s.id, amount,
-    vendor: null, reason, files: [], created_by: String(b.by || 'market').slice(0, 60), expense_ref: ref,
+    vendor: null, reason: reason.slice(0, 300), files: [], created_by: String(by || 'market').slice(0, 60), expense_ref: ref,
   }).select('id, report_ym').single();
   if (error) throw new Error('列入月報失敗：' + error.message);
   try { require('./monthlyReport').clearBookCache && require('./monthlyReport').clearBookCache(); } catch { /* ignore */ }
-  return { entry_id: e.id, report_ym: e.report_ym, store_name: st.name, amount, shifted: ym !== b.ym ? `${st.name} ${b.ym} 已關帳 → 改列 ${ym}` : null };
+  return { entry_id: e.id, report_ym: e.report_ym, store_name: st.name, shifted: ym !== want ? `${st.name} ${want} 已關帳 → 改列 ${ym}` : null };
 }
 
 async function unpost(ref, by) {
@@ -256,4 +278,4 @@ async function payrollUnadjust(source) {
   return payroll('DELETE', `/pay-adjustments?source=${encodeURIComponent(source)}`);
 }
 
-module.exports = { postSms, payrollAdjust, payrollUnadjust, meta, employee, post, unpost, voucher, getVoucher, listVouchers, voidVoucher, words };
+module.exports = { postSms, postDm, payrollAdjust, payrollUnadjust, meta, employee, post, unpost, voucher, getVoucher, listVouchers, voidVoucher, words };
