@@ -32,4 +32,10 @@ router.get('/vouchers/:id', w((req) => X.getVoucher(req.params.id)));
 // 通用薪資加減項（盤點扣薪…）
 router.post('/payroll-adjust', w((req) => X.payrollAdjust(req.body || {})));
 router.post('/payroll-unadjust', w((req) => X.payrollUnadjust(String((req.body || {}).source || ''))));
+// 諮詢頻道送審的出款（2026-12-29；services/flowPayout）
+const FP = require('../services/flowPayout');
+router.get('/flow/meta', w(() => FP.meta()));
+router.post('/flow/payee-check', w((req) => { FP.checkPayee(req.body || {}); return true; }));
+router.post('/flow/post', w((req) => FP.post(req.body || {})));
+router.post('/flow/status', w((req) => FP.status(((req.body || {}).refs || []).map(String))));
 module.exports = router;

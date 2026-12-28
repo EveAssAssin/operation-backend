@@ -520,6 +520,8 @@ async function approveRequest(id, actorSystemId, acct, actorName) {
 
 async function rejectRequest(id, reason, actorSystemId) {
   if (!reason || !reason.trim()) throw new Error('退回必須附原因');
+  const { data: cur } = await supabase.from('vendor_payment_requests').select('ext_ref, linked_bill_id').eq('id', id).maybeSingle();
+  if (cur && cur.ext_ref && cur.linked_bill_id) throw new Error('這筆是諮詢頻道送審的出款，已經入門市月報，不能退回；要改請用月報調帳');
   const { data, error } = await supabase.from('vendor_payment_requests')
     .update({
       status: 'rejected',
@@ -542,6 +544,8 @@ async function markPaid(id, actorSystemId) {
     }).eq('id', id).eq('status', 'approved').select().single();
   if (error) throw new Error(error.message);
   if (!data) throw new Error('只有已通過的請款可標記撥款');
+  // 諮詢頻道送審的出款在會計通過時就入帳了（services/flowPayout），付款不再動月報
+  if (data.ext_ref && data.linked_bill_id) return data;
   // 廠商入口的請款：付款完成才進門市月報（營運 2026-10-20）→ 照分配門市產生帳單＋分攤
   try {
     const billId = await billFromAllocations(data);
@@ -925,7 +929,21 @@ async function billFromAllocations(row) {
   return bill.id;
 }
 
+/** 會計通過當下就入帳（諮詢頻道送審，2026-12-29）：建帳單＋列進指定月份；已經有帳單只重套月份設定。沒建成功要丟錯 */
+async function postNow(id) {
+  const { data: row, error } = await supabase.from('vendor_payment_requests').select('*').eq('id', id).single();
+  if (error) throw new Error(error.message);
+  if (row.linked_bill_id) return null;
+  const at = new Date().toISOString();
+  const billId = await billFromAllocations({ ...row, paid_at: at });
+  if (!billId) throw new Error('建立門市帳單失敗，請再按一次');
+  const p = await postBill(billId, row, at);
+  if (!p || !p.done) throw new Error('帳單已建立，但列進月報月份失敗，請到帳單管理確認');
+  return p;
+}
+
 module.exports = {
+  postNow,
   refreshRebate, applySplit, setSplitStore,
   listTargets, allowedSubjects, saveAllocations, uploadRequestFile, signFiles, removeStoredFile, billFromAllocations,
   // 銀行帳號
