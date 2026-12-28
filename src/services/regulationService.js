@@ -4,7 +4,8 @@ const axios    = require('axios');
 const supabase = require('../config/supabase');
 const mapScore = require('./mapScoreApi');
 const linePush = require('./linePushService');
-const { parseRegulation, PARSER_VERSION } = require('./regulationParser');
+const { parseRegulation, imagesFromHtml, PARSER_VERSION } = require('./regulationParser');
+const { hostDoc, attachImages } = require('./regulationImages');
 const D = require('./regulationDoc');
 const AI = require('./regulationAi');
 
@@ -63,6 +64,13 @@ function toDoc(reason, parsed, scoreInfo) {
   };
 }
 
+/** 解析一份 MAP 規範，照片位置一起帶進來（網址還是 MAP 的，寫進資料庫前要先過 hostDoc） */
+function parseReason(r) {
+  let images = [];
+  try { images = imagesFromHtml(r.descriptionHtml, r.description); } catch (e) { console.warn(`[Regulation] ${r.reasonId} 照片略過：${e.message}`); }
+  return parseRegulation(r.reasonId, r.description, { images });
+}
+
 async function fetchAllReasons() {
   const all = [];
   let page = 1, totalPage = 1;
@@ -119,13 +127,14 @@ async function importFromMap(by) {
     const newRegs = [], newVers = [], clauseJobs = [];
     for (const r of reasons) {
       const id = Number(r.reasonId);
-      const parsed = parseRegulation(id, r.description);
+      const parsed = parseReason(r);
       const doc = toDoc(r, parsed, scores.get(id));
       if (doc.parse_flags.length) result.parseFlags += 1;
       const sc = scores.get(id) || { score: -1, bonus: 0 };
       const ex = exMap.get(id);
       const codes = D.allCodes(doc);
       if (!ex) {
+        await hostDoc(doc);
         newRegs.push({ id, status: 'active', title: doc.title, category: doc.category, roles: doc.roles, keywords: doc.keywords, legacy_meta: doc.legacy_meta,
           current_version: 1, used_codes: codes, score: sc.score, bonus: sc.bonus, source: 'map_import', map_reason_id: id,
           map_version: r.version, map_update_time: r.updateTime || null, map_sync_status: 'synced' });
@@ -137,6 +146,7 @@ async function importFromMap(by) {
         if (Number(ex.map_version) !== Number(r.version)) result.conflicts.push({ id, title: doc.title, map_version: r.version });
         else result.unchanged += 1;
       } else if (Number(ex.map_version) !== Number(r.version)) {
+        await hostDoc(doc);
         const v = Number(ex.current_version) + 1;
         must(await supabase.from('regulation_versions').insert({ regulation_id: id, version: v, status: 'approved', doc, source: 'map_import',
           change_note: `自 MAP 更新（MAP 第 ${r.version} 版）`, created_by_name: by || '系統匯入', published_at: nowIso(), reviewed_by_name: '系統匯入', reviewed_at: nowIso() }), '新增版本失敗');
@@ -217,7 +227,7 @@ async function reparseIfNeeded({ force = false } = {}) {
       if (edited.has(id)) { result.edited += 1; continue; }
       const curV = must(await supabase.from('regulation_versions').select('doc').eq('regulation_id', id).eq('version', ex.current_version).maybeSingle(), '讀取現行版失敗');
       const old = curV?.doc || {};
-      const doc = toDoc(r, parseRegulation(id, r.description), scores.get(id));
+      const doc = await hostDoc(toDoc(r, parseReason(r), scores.get(id)));
       ['doc_type', 'summary', 'scenario', 'owner_dept'].forEach(f => { if (old[f]) doc[f] = old[f]; });
       const codes = D.allCodes(doc);
       const need = cited.get(id);
@@ -242,6 +252,50 @@ async function reparseIfNeeded({ force = false } = {}) {
   } catch (e) {
     console.error('[Regulation] 重新解析失敗：', e.message);
     importJob = { ...importJob, running: false, finishedAt: nowIso(), error: e.message, progress: '重新解析失敗' };
+    throw e;
+  }
+}
+
+/**
+ * 補回 MAP 原本的照片（開機自動跑，全部搬成功後就不再跑，記在 report_settings.regulation_map_images）
+ *   直接掛在現行版本的條文上：不改文字、不新增版本、不通知；在本系統改過的規範也適用（對得到原條文才掛）
+ */
+async function syncMapImages() {
+  const { data: st } = await supabase.from('report_settings').select('value').eq('key', 'regulation_map_images').maybeSingle();
+  if (st?.value?.done || importJob.running) return null;
+  importJob = { running: true, startedAt: nowIso(), finishedAt: null, result: null, error: null, progress: '補回 MAP 照片' };
+  const result = { regs: 0, images: 0, failed: [], unplaced: [] };
+  try {
+    const { reasons } = await fetchAllReasons();
+    for (const r of reasons) {
+      const id = Number(r.reasonId);
+      const from = parseReason(r);
+      if (!JSON.stringify(from.sections).includes('"images"')) continue;
+      await hostDoc(from, result.failed);
+      // 搬照片要一點時間，寫入前才讀現行版本；只更新這個版本號的內容
+      const reg = must(await supabase.from('regulations').select('current_version, used_codes').eq('id', id).maybeSingle(), '讀取規範失敗');
+      if (!reg) continue;
+      const cur = must(await supabase.from('regulation_versions').select('id, doc').eq('regulation_id', id).eq('version', reg.current_version).maybeSingle(), '讀取現行版失敗');
+      if (!cur) continue;
+      const before = D.allCodes(cur.doc).length;
+      const { added, unplaced } = attachImages(cur.doc, toDoc(r, from, null));
+      unplaced.forEach(u => result.unplaced.push({ id, ...u }));
+      if (!added) continue;
+      must(await supabase.from('regulation_versions').update({ doc: cur.doc }).eq('id', cur.id), '寫入照片失敗');
+      const codes = D.allCodes(cur.doc);
+      if (codes.length !== before) {
+        await rebuildClauses(id, reg.current_version, cur.doc);
+        must(await supabase.from('regulations').update({ used_codes: [...new Set([...(reg.used_codes || []), ...codes])] }).eq('id', id), '更新規範失敗');
+      }
+      result.regs += 1; result.images += added;
+      importJob.progress = `補回 MAP 照片 ${result.images} 張`;
+    }
+    must(await supabase.from('report_settings').upsert({ key: 'regulation_map_images', value: { done: !result.failed.length, at: nowIso(), result }, updated_at: nowIso() }), '記錄失敗');
+    importJob = { ...importJob, running: false, finishedAt: nowIso(), result, progress: '照片補回完成' };
+    console.log('[Regulation] 照片補回完成', JSON.stringify({ ...result, failed: result.failed.length, unplaced: result.unplaced.length }));
+    return result;
+  } catch (e) {
+    importJob = { ...importJob, running: false, finishedAt: nowIso(), error: e.message, progress: '照片補回失敗' };
     throw e;
   }
 }
@@ -838,7 +892,7 @@ module.exports = { reviewLink,
   applyRelatedEdit,
   listFindings, ignoreFinding, draftFromFinding, draftAllMeta, getMetaDraftStatus, notifyAuditSummary,
   MAP_ROLES, getReviewer, setReviewer, isReviewer,
-  importFromMap, getImportStatus, reparseIfNeeded,
+  importFromMap, getImportStatus, reparseIfNeeded, syncMapImages,
   listRegulations, searchClauses, getRegulation, getVersion,
   createDraft, createNewRegulation, saveDraft, discardDraft,
   submitDraft, notifyReviewer, lookupSubmitterAppNumber, listDrafts, listReviews, getReview, approve, returnVersion, approveAllLow, analyze, recentChange,

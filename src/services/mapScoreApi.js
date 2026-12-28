@@ -204,7 +204,7 @@ async function getReasons(roletype) {
 // ───────────────────────────────────────────────────────────────
 //   規範內文很大（200 筆約 1.7MB），所以預設每頁 50 筆、逾時 90 秒、失敗自動重試 3 次
 async function getReasonList(page = 1, pagesize = 50, startTime, endTime) {
-  const body = { method: 'getreasonlist', page: String(page), pagesize: String(pagesize) };
+  const body = { method: 'getreasonlist', page: String(page), pagesize: String(pagesize), withhtml: '1' };   // withhtml：多回 descriptionHtml（圖片在裡面）
   if (startTime && endTime) { body.startTime = startTime; body.endTime = endTime; }
   let res, lastErr;
   for (let attempt = 1; attempt <= 3; attempt++) {

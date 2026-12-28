@@ -111,7 +111,7 @@ function tableToMarkdown(rows, stamps) {
 /** 把原文裡的表格區塊換成一行記號，表格另外存 */
 function extractTables(raw) {
   const lines = String(raw || '').replace(/\r/g, '').split('\n');
-  const out = [], tables = [];
+  const out = [], tables = [], src = [];   // src：out 的每一行是原文第幾行（放圖片用）
   let i = 0;
   while (i < lines.length) {
     if (/^\t/.test(lines[i]) || (isPureTab(lines[i]))) {
@@ -121,16 +121,33 @@ function extractTables(raw) {
       while (block.length && !/\t/.test(block[block.length - 1])) { block.pop(); j--; }
       const pureTabs = block.filter(isPureTab).length;
       const rows = pureTabs >= 3 ? blockToTable(block) : null;
-      if (rows && rows.length) { tables.push(rows); out.push(`${TAB_MARK}${tables.length - 1}`); i = j; continue; }
-      for (let k = i; k < j; k++) out.push(lines[k]);
+      if (rows && rows.length) { tables.push(rows); out.push(`${TAB_MARK}${tables.length - 1}`); src.push(i); i = j; continue; }
+      for (let k = i; k < j; k++) { out.push(lines[k]); src.push(k); }
       i = j; if (j === i) i++;
       continue;
     }
-    out.push(lines[i]); i++;
+    out.push(lines[i]); src.push(i); i++;
   }
-  return { text: out.join('\n'), tables };
+  return { text: out.join('\n'), tables, src };
 }
 
+/** MAP 原始 HTML 裡的圖片 → [{ line, url }]；line＝在去標籤純文字（API 的 description）裡的第幾行。兩邊行數對不起來就丟錯，不硬放 */
+const RE_IMG = /<img\b[^>\n]*?\ssrc\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)'|([^\s>]+))[^>\n]*>/gi;
+function imagesFromHtml(html, plain) {
+  const urls = [];
+  const marked = String(html || '').replace(RE_IMG, (m, a, b, c) => { urls.push(String(a || b || c || '').replace(/&amp;/g, '&').trim()); return `\uE000${urls.length - 1}\uE001`; })
+    .replace(/<[^\n]*?>/g, '');
+  if (!urls.length) return [];
+  const bare = marked.replace(/\uE000\d+\uE001/g, '').replace(/&nbsp;|&#160;/g, ' ');
+  const lead = (bare.match(/^\s*/)[0].match(/\n/g) || []).length;
+  const lines = String(plain || '').split('\n').length;
+  if (bare.trim().split('\n').length !== lines) throw new Error('圖片位置對不上文字行數');
+  const out = [];
+  marked.split('\n').forEach((l, i) => { for (const m of l.matchAll(/\uE000(\d+)\uE001/g)) out.push({ line: Math.min(lines - 1, Math.max(0, i - lead)), url: urls[Number(m[1])] }); });
+  return out.filter(x => !/^(file|data):/i.test(x.url));   // file:＝當初從 Word 貼上、沒有真的傳上去的圖
+}
+
+/** opts.images＝imagesFromHtml 的結果，圖片放進同一個大項裡、它前面最近的那一條；整段只有圖沒有文字就補一條「（圖）」 */
 function parseRegulation(reasonId, rawText, opts = {}) {
   const id = String(reasonId);
   const ex = extractTables(rawText);
@@ -177,7 +194,9 @@ function parseRegulation(reasonId, rawText, opts = {}) {
   };
   const secIdx = () => doc.sections.indexOf(sec) + 1;
 
+  const after = [];   // after[i]＝處理完第 i 行之後的「大項、上一條」
   for (let i = 0; i < lines.length; i++) {
+    if (i) after[i - 1] = { sec, last };
     const line = lines[i];
     if (!line) continue;
 
@@ -288,6 +307,18 @@ function parseRegulation(reasonId, rawText, opts = {}) {
     if (last && last._lastNote && endsSentence(last._lastNote.text)) delete last._lastNote;
   }
 
+  after[lines.length - 1] = { sec, last };
+  // 沒有大項的文件要等 noLegacy 那一輪再放圖
+  for (const im of (doc.sections.length || opts.noLegacy ? opts.images || [] : [])) {
+    let k = ex.src.length - 1;
+    while (k > 0 && ex.src[k] > im.line) k -= 1;
+    if (!after[k].sec && !doc.sections.length) { newSection('', '圖片說明'); after[k] = { sec, last: null }; }
+    const s = after[k].sec || doc.sections[0];
+    let host = after[k].last || s.items[0];
+    if (!host) { host = mkClause(uniqueCode(`${id}-${doc.sections.indexOf(s) + 1}.p1`), '', '（圖）'); host.loose = true; s.items.push(host); }
+    (host.images = host.images || []).push({ url: im.url, caption: '' });
+  }
+
   // 收尾：清掉暫存欄位、標記疑似表格
   const walk = (arr) => arr.forEach(c => {
     if ((c._short || 0) >= 4) c.flags.push('疑似表格被攤平，需人工確認');
@@ -296,7 +327,7 @@ function parseRegulation(reasonId, rawText, opts = {}) {
   });
   doc.sections.forEach(s => { walk(s.items); delete s._p; });
   // 整份都沒有大項（舊樣板或純文字）→ 不收表頭，整份當一個大項重解析
-  if (!doc.sections.length && !opts.noLegacy) return parseRegulation(reasonId, rawText, { noLegacy: true });
+  if (!doc.sections.length && !opts.noLegacy) return parseRegulation(reasonId, rawText, { ...opts, noLegacy: true });
   if (!doc.sections.length) doc.flags.push('無法解析出任何大項');
   return doc;
 }
@@ -311,4 +342,4 @@ function countClauses(doc) {
 // 解析器版本：改了解析規則就 +1，伺服器開機時會把「從沒在本系統改過」的規範用新規則重新解析一次（regulationService.reparseIfNeeded）
 const PARSER_VERSION = 2;   // 2026-10-27：多層編號 1-1-2-1、清單重新從 1 開始、表格轉 markdown、日期戳記 2026.07.21
 
-module.exports = { parseRegulation, countClauses, PARSER_VERSION, _extractTables: extractTables };
+module.exports = { parseRegulation, imagesFromHtml, countClauses, PARSER_VERSION, _extractTables: extractTables };
