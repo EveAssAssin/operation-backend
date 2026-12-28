@@ -3,6 +3,7 @@
 //   GET  /deposits?status=&store=   上繳清單      GET /deposits/:id（含涵蓋的結算）
 //   GET  /deposits/:id/candidates   本子裡可能是哪一筆
 //   POST /deposits/:id/review   { action: approve|reject, note, bank_txn_id? }
+//   GET  /settlements?store=&from=&to=   每日銀存；POST /settlements/:id/adjust { amount, reason, clear? }  會計修改（留紀錄）
 //   POST /reconcile             立即自動對帳
 //   GET  /unmatched-book?from=  本子有存入、沒對到上繳
 //   GET/PUT /cash-books { ids }  現金銀存專用本子
@@ -23,6 +24,8 @@ router.get('/deposits', view, h((req) => S.market('get', '/deposits', { params: 
 router.get('/deposits/:id', view, h((req) => S.market('get', `/deposits/${req.params.id}`)));
 router.get('/deposits/:id/candidates', view, h((req) => S.candidates(req.params.id)));
 router.post('/deposits/:id/review', edit, h((req) => S.review(req.params.id, req.body || {}, actor(req))));
+router.get('/settlements', view, h((req) => S.market('get', '/settlements', { params: { store: req.query.store, from: req.query.from, to: req.query.to } })));
+router.post('/settlements/:id/adjust', edit, h((req) => S.market('post', `/settlements/${encodeURIComponent(req.params.id)}/adjust`, { data: req.body || {}, actor: actor(req) })));
 router.post('/reconcile', edit, h((req) => S.reconcile(actor(req).name)));
 router.get('/unmatched-book', view, h((req) => S.unmatchedBook(req.query.from)));
 router.get('/cash-books', view, h(() => S.cashBooks()));
