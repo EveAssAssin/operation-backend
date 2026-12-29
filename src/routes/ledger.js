@@ -75,7 +75,10 @@ router.get('/overview', async (req, res) => {
 
 // 月報一筆明細的底層內容（2026-12-23；services/ledgerLineDetail.js）
 router.get('/line-detail', async (req, res) => {
-  try { res.json({ success: true, data: await require('../services/ledgerLineDetail').detail(req.query, { photos: LV.canSee(req.user) }) }); } catch (e) { fail(res, e); }
+  try {
+    const SP = require('../services/salaryPeople');
+    if (SP.SOURCES.includes(req.query.source)) return res.json({ success: true, data: LV.canSee(req.user) ? await SP.detail(req.query) : null });   // 每個人的薪資：跟總經理審核同一份（2026-12-30）
+    res.json({ success: true, data: await require('../services/ledgerLineDetail').detail(req.query, { photos: LV.canSee(req.user) }) }); } catch (e) { fail(res, e); }
 });
 
 router.get('/report', async (req, res) => {

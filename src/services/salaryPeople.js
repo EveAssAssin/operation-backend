@@ -1,5 +1,5 @@
 // services/salaryPeople.js —— 月報「薪資」一列點開看每個人（2026-12-30 Louis：左手人資已經我們管理，要完整帶入）
-// 只給總經理關帳審核（routes/storeReportExternal /close/line）；營運部後台、店長、股東都不經過這裡，照舊只有總額。
+// 給總經理關帳審核（routes/storeReportExternal /close/line）與營運部後台（routes/ledger /line-detail，2026-12-30 Louis）；店長、股東只有總額。
 const supabase = require('../config/supabase');
 const { useHr } = require('./hrLabor');
 const PAYROLL = () => (process.env.PAYROLL_API_URL || 'https://lohas-payroll.onrender.com/api').replace(/\/+$/, '');

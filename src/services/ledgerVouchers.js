@@ -105,6 +105,11 @@ function eachLines(node, fn, depth = 0) {
   for (const [k, v] of Object.entries(node)) if (k !== 'lines' && v && typeof v === 'object') eachLines(v, fn, depth + 1);
 }
 
+/** 固定金額、手填的說明常常空白 → 會計有選科目就放前面（「加盟金」「營所稅｜114年」；2026-12-30 Louis：整排都叫「固定金額」看不懂） */
+const lineTitle = (l) => {
+  const t = String(l.ref_title || '').replace(/^｜|｜$/g, ''); const s = l.subject_set && (l.source === 'fixed' || /^manual_/.test(l.source || '')) ? l.subject_name : '';
+  return [s && !t.includes(s) ? s : '', t].filter(Boolean).join('｜') || l.source_name || l.source;
+};
 /**
  * 月報（一家店）：看得到的人 → 每列明細補 voucher_ref、vouchers、缺憑證計數；看不到的人 → 拿掉所有憑證（含 ERP 費用單照片）
  */
@@ -112,6 +117,7 @@ async function decorateReport(rep, user) {
   if (!rep) return rep;
   const rows = [];
   eachLines(rep, (row) => rows.push(row));
+  for (const row of rows) for (const l of row.lines) l.title = lineTitle(l);   // 每個看月報的畫面用同一個名稱（2026-12-30）
   if (!canSee(user)) {
     for (const row of rows) for (const l of row.lines) { delete l.receipt_photos; delete l.vouchers; delete l.voucher_ref; }
     rep.vouchers_visible = false;
@@ -171,4 +177,4 @@ async function voidOne(id, by) {
   return data;
 }
 
-module.exports = { canSee, refOf, filesFor, decorateReport, list, upload, voidOne, REF_TYPES };
+module.exports = { lineTitle, canSee, refOf, filesFor, decorateReport, list, upload, voidOne, REF_TYPES };
