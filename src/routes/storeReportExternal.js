@@ -203,6 +203,8 @@ router.get('/close/preview', async (req, res) => {
 router.get('/close/line', async (req, res) => {
   const { source, ref_id, store, ym } = req.query;
   if (!source || !ref_id || !store || !YM.test(String(ym || ''))) return bad(res, '缺明細編號');
+  const SP = require('../services/salaryPeople');
+  if (SP.SOURCES.includes(source)) { try { return res.json({ success: true, data: await SP.detail({ store, ym }) }); } catch (e) { return bad(res, e.message, 500); } }   // 每個人的薪資：只有總經理
   try { res.json({ success: true, data: await require('../services/ledgerLineDetail').detail({ source, ref_id, store, ym }, { photos: true }) }); } catch (e) { bad(res, e.message, 500); }
 });
 router.post('/close', async (req, res) => {
