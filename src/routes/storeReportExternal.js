@@ -10,6 +10,8 @@
 //   GET  /api/external/store-report/investor/report?app=&store=&ym=  股東看一份已關帳月報（金額＋自己的分配）
 //   GET  /api/external/store-report/close/pending?app=            等關帳的月報（2026-12-23；只有總經理，app 由市場部驗過簽章後帶）
 //   GET  /api/external/store-report/close/preview?app=&store=&ym=  關帳前看一份（現在的數字＋提醒）
+//        2026-12-30 Louis：每個科目帶明細 lines（金額、來源、憑證）；只有總經理這支有，店長／股東版照舊只給金額
+//   GET  /api/external/store-report/close/line?app=&store=&ym=&source=&ref_id=  明細點開看底層（同營運部後台 ledgerLineDetail）
 //   POST /api/external/store-report/close {app, by, action: close|return, store, ym, seen, reason}
 //   股東身分＝門市基礎設定的 store_shareholders（只能挑左手「股東」部門的人）；app 由呼叫端（市場部）驗過憑證後帶
 const express = require('express');
@@ -33,9 +35,16 @@ async function keyOk(req) {
 router.use(async (req, res, next) => { try { if (await keyOk(req)) return next(); } catch (e) { /* 落到 403 */ } bad(res, 'forbidden', 403); });
 
 const r0 = (n) => Math.round(Number(n) || 0);
-/** 店長版：只留金額，拿掉每列的帳單明細、廠商、股東 */
-function managerView(snap, rep) {
-  const rows = (groups) => (groups || []).map((g) => ({ name: g.name, total: r0(g.total), rows: (g.rows || []).filter((r) => r.amount).map((r) => ({ name: r.name, amount: r0(r.amount) })) }));
+/** 總經理審核才給的一筆明細（snap 要先過 ledgerVouchers.decorateReport 才有憑證） */
+const lineView = (l) => ({
+  source: l.source, ref_id: String(l.ref_id || ''), source_name: l.source_name || l.source, amount: r0(l.amount), fee_ym: l.fee_ym || null,
+  title: String(l.ref_title || '').replace(/^｜|｜$/g, '') || l.source_name || l.source, items: l.detail_items || [],
+  vouchers: (l.vouchers || []).filter((v) => v.url).map((v) => ({ name: v.name, url: v.url, kind: v.kind })),
+  no_voucher: !!((l.voucher_ref || l.source === 'erp_cost') && Number(l.amount) && !(l.vouchers || []).length),
+});
+/** 店長版：只留金額，拿掉每列的帳單明細、廠商、股東；lines＝總經理審核才帶明細 */
+function managerView(snap, rep, { lines = false } = {}) {
+  const rows = (groups) => (groups || []).map((g) => ({ name: g.name, total: r0(g.total), rows: (g.rows || []).filter((r) => r.amount).map((r) => ({ name: r.name, amount: r0(r.amount), ...(lines ? { lines: (r.lines || []).map(lineView) } : {}) })) }));
   const rv = snap.revenue || {};
   const pick = (k) => (rv[k] ? { name: rv[k].name, amount: rv[k].amount == null ? null : r0(rv[k].amount) } : null);
   const t = snap.totals || {};
@@ -186,9 +195,15 @@ router.get('/close/preview', async (req, res) => {
     const { data: rep, error } = await supabase.from('store_month_reports').select('*').eq('store_erpid', store).eq('ym', ym).maybeSingle();
     if (error) throw error;
     const closed = !!(rep && rep.status === 'closed' && rep.snapshot);
-    const d = closed ? rep.snapshot : await require('../services/monthlyReport').build(ym, store);
-    res.json({ success: true, data: { ...managerView(d, rep || {}), closed: true, status: rep ? rep.status : 'draft', warnings: d.warnings || [], seen: { total_in: r0(d.totals.total_in), total_out: r0(d.totals.total_out) } } });
+    const d = closed ? rep.snapshot : await require('../services/monthlyReport').build(ym, store, { withLines: true });
+    await require('../services/ledgerVouchers').decorateReport(d, { role: 'super_admin' }).catch((e) => console.warn('[close preview vouchers]', e.message));   // 憑證讀不到不擋審核
+    res.json({ success: true, data: { ...managerView(d, rep || {}, { lines: true }), closed: true, status: rep ? rep.status : 'draft', warnings: d.warnings || [], seen: { total_in: r0(d.totals.total_in), total_out: r0(d.totals.total_out) } } });
   } catch (e) { bad(res, e.message, 500); }
+});
+router.get('/close/line', async (req, res) => {
+  const { source, ref_id, store, ym } = req.query;
+  if (!source || !ref_id || !store || !YM.test(String(ym || ''))) return bad(res, '缺明細編號');
+  try { res.json({ success: true, data: await require('../services/ledgerLineDetail').detail({ source, ref_id, store, ym }, { photos: true }) }); } catch (e) { bad(res, e.message, 500); }
 });
 router.post('/close', async (req, res) => {
   const b = req.body || {};
@@ -202,3 +217,4 @@ router.post('/close', async (req, res) => {
 });
 
 module.exports = router;
+module.exports._test = { managerView };
