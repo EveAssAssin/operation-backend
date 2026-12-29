@@ -567,11 +567,14 @@ async function build(ym, store, opts = {}) {
     const fmt = (n) => Number(n || 0).toLocaleString();
     if (salaryInfo && !(byCode.salary || []).some((l) => l.source === 'manual_value')) {
       byCode.salary = (byCode.salary || []).filter((l) => l.source !== 'hr_salary' && l.source !== 'lefthand_salary').concat([{ store_erpid: store, ledger_code: 'salary', amount: salaryInfo.total, fee_ym: ym,
-        source: 'hr_salary', ref_id: `hrsal-${ym}`, ref_title: `人資薪資｜${salaryInfo.people} 人：應發 ${fmt(salaryInfo.gross)}＋公司勞保 ${fmt(salaryInfo.labor)}＋公司健保 ${fmt(salaryInfo.health)}＋勞退 ${fmt(salaryInfo.pension)}` }]);
-      if ((salaryInfo.no_pay || []).length) warnings.push(`人資薪資：${salaryInfo.no_pay.length} 人這個月還沒算薪（${salaryInfo.no_pay.slice(0, 5).join('、')}${salaryInfo.no_pay.length > 5 ? '…' : ''}），應發先算 0`);
+        source: 'hr_salary', ref_id: `hrsal-${ym}`, ref_title: `${sal.lefthand ? '左手薪資＋公司保費' : '人資薪資'}｜${salaryInfo.people} 人：應發 ${fmt(salaryInfo.gross)}＋公司勞保 ${fmt(salaryInfo.labor)}＋公司健保 ${fmt(salaryInfo.health)}＋勞退 ${fmt(salaryInfo.pension)}` }]);
+      if (sal.lefthand && !salaryInfo.gross) warnings.push('左手這個月還沒算薪，薪資目前只有公司勞健保／勞退');
+      else if ((salaryInfo.no_pay || []).length) warnings.push(`人資薪資：${salaryInfo.no_pay.length} 人這個月還沒算薪（${salaryInfo.no_pay.slice(0, 5).join('、')}${salaryInfo.no_pay.length > 5 ? '…' : ''}），應發先算 0`);
       if ((salaryInfo.missing_insured || []).length) warnings.push(`人資薪資：${salaryInfo.missing_insured.join('、')} 沒有投保薪資，公司勞健保／勞退沒算到`);
+      if ((salaryInfo.outside || []).length) warnings.push(`人資薪資：${salaryInfo.outside.join('、')} 已離職但有二次薪，人資還沒決定要不要發，沒算進來`);
       const draft = (sal.runs || []).filter((r) => !['locked', 'paid'].includes(r.status));
-      if (!(sal.runs || []).length) warnings.push('人資系統這個月還沒開始算薪，薪資目前只有公司勞健保／勞退');
+      if (sal.lefthand) { /* 左手發的月份不看人資的薪資單 */ }
+      else if (!(sal.runs || []).length) warnings.push('人資系統這個月還沒開始算薪，薪資目前只有公司勞健保／勞退');
       else if (draft.length) warnings.push(`人資系統這個月的${draft.map((r) => (r.kind === 'second' ? '二次薪' : '一次薪')).join('、')}還是草稿，關帳前請確認`);
     } else if (!salaryInfo && !sal.error && !(byCode.salary || []).length) warnings.push('人資系統這個月沒有這家店的人員薪資');
   } else if (salaryInfo && !(byCode.salary || []).some((l) => l.source === 'manual_value')) {

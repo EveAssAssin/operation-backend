@@ -6,7 +6,7 @@ const supabase = require('../config/supabase');
 
 const PAYROLL = () => (process.env.PAYROLL_API_URL || 'https://lohas-payroll.onrender.com/api').replace(/\/+$/, '');
 const cache = new Map();
-const norm = (s) => String(s || '').replace(/^愛民眼鏡/, '').replace(/\s+/g, '').replace(/店$/, '');
+const norm = (s) => String(s || '').replace(/^愛民眼鏡/, '').replace(/\s+/g, '').replace(/店$/, '').replace(/^高應大$/, '高大');   // 高應大店改名愛民眼鏡高大店，左手還是舊名
 
 /** 純函式：人資回的算薪門市合計 → { byStore: { erpid: { gross, net, emp_health, people, from_groups } }, unmatched:[不是門市的單位] } */
 function toStores(rows, deps) {

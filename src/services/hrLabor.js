@@ -17,7 +17,7 @@ function hrLabor(ym) {
       const r = await fetch(`${PAYROLL()}/op-feed/store-labor?ym=${encodeURIComponent(ym)}`, { headers: { 'x-payroll-key': key }, signal: AbortSignal.timeout(30000) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || j.success === false) throw new Error(j.message || `人資系統 ${r.status}`);
-      return { byStore: j.data.stores || {}, runs: j.data.runs || [], rates: j.data.rates || null, hr: true };
+      return { byStore: j.data.stores || {}, runs: j.data.runs || [], lefthand: !!j.data.lefthand, rates: j.data.rates || null, hr: true };
     } catch (e) { return { byStore: {}, error: `人資薪資拿不到：${e.message}`, hr: true }; }
   })();
   cache.set(ym, { at: Date.now(), p });
