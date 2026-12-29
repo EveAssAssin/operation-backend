@@ -36,9 +36,14 @@ router.use(async (req, res, next) => { try { if (await keyOk(req)) return next()
 
 const r0 = (n) => Math.round(Number(n) || 0);
 /** 總經理審核才給的一筆明細（snap 要先過 ledgerVouchers.decorateReport 才有憑證） */
+/** 固定金額、手填的說明常常空白 → 會計有選科目就放前面（「加盟金」「營所稅｜114年」；2026-12-30 Louis：整排都叫「固定金額」看不懂） */
+const lineTitle = (l) => {
+  const t = String(l.ref_title || '').replace(/^｜|｜$/g, ''); const s = l.subject_set && (l.source === 'fixed' || /^manual_/.test(l.source || '')) ? l.subject_name : '';
+  return [s && !t.includes(s) ? s : '', t].filter(Boolean).join('｜') || l.source_name || l.source;
+};
 const lineView = (l) => ({
   source: l.source, ref_id: String(l.ref_id || ''), source_name: l.source_name || l.source, amount: r0(l.amount), fee_ym: l.fee_ym || null,
-  title: String(l.ref_title || '').replace(/^｜|｜$/g, '') || l.source_name || l.source, items: l.detail_items || [],
+  title: lineTitle(l), items: l.detail_items || [],
   vouchers: (l.vouchers || []).filter((v) => v.url).map((v) => ({ name: v.name, url: v.url, kind: v.kind })),
   no_voucher: !!((l.voucher_ref || l.source === 'erp_cost') && Number(l.amount) && !(l.vouchers || []).length),
 });
@@ -219,4 +224,4 @@ router.post('/close', async (req, res) => {
 });
 
 module.exports = router;
-module.exports._test = { managerView };
+module.exports._test = { managerView, lineTitle };
