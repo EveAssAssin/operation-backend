@@ -91,7 +91,7 @@ router.get('/line', sendLine);
 router.get('/months', async (req, res) => {
   const store = String(req.query.store || '');
   if (!store) return bad(res, '缺門市');
-  const { data, error } = await supabase.from('store_month_reports').select('ym, closed_at, manager_note_at').eq('store_erpid', store).eq('status', 'closed').order('ym', { ascending: false }).limit(24);
+  const { data, error } = await supabase.from('store_month_reports').select('ym, closed_at, manager_note_at').eq('store_erpid', store).eq('status', 'closed').order('ym', { ascending: false }).limit(240);
   if (error) return bad(res, error.message, 500);
   res.json({ success: true, data: data || [] });
 });
