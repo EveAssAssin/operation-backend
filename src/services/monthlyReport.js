@@ -353,7 +353,8 @@ async function build(ym, store, opts = {}) {
     const useVerified = ['submitted', 'reviewing', 'approved', 'returned'].includes(m.costs.closing_status);
     const src = useVerified ? m.costs.items.filter((x) => x.receipt_status === 'approved') : m.costs.items;
     if (useVerified) pendingCosts = m.costs.items.filter((x) => x.receipt_status !== 'approved').map((x) => ({ id: String(x.pay_id), date: x.date ? new Date(new Date(x.date).getTime() + 8 * 3600e3).toISOString().slice(0, 10) : '', remark: x.remark || '', amount: r0(x.amount), status: x.receipt_status || 'none', note: x.receipt_note || '', photos: x.receipt_photos || [] }));
-    if (pendingCosts.length) warnings.push(`分店支出雜項：${pendingCosts.length} 筆費用單憑證還沒核對通過，先不算進來（${pendingCosts.slice(0, 5).map((x) => `${x.date.slice(5).replace('-', '/')} ${x.amount.toLocaleString()} 元`).join('、')}${pendingCosts.length > 5 ? '…' : ''}；到結帳資料頁核對）`);
+    const waiting = pendingCosts.filter((x) => x.status !== 'rejected');   // 會計按不通過＝已經有結論，不算進來也不用再提醒
+    if (waiting.length) warnings.push(`分店支出雜項：${waiting.length} 筆費用單憑證還沒核對，先不算進來（${waiting.slice(0, 5).map((x) => `${x.date.slice(5).replace('-', '/')} ${x.amount.toLocaleString()} 元`).join('、')}${waiting.length > 5 ? '…' : ''}；到結帳資料頁核對）`);
     byCode.store_misc = (byCode.store_misc || []).concat(src.map((x) => ({
       store_erpid: store, ledger_code: 'store_misc', amount: x.amount, fee_ym: ym, source: 'erp_cost',
       ref_id: String(x.pay_id), ref_title: `ERP 費用單｜${x.date ? String(x.date).slice(0, 10) : ''} ${x.remark || ''}`.trim(),
