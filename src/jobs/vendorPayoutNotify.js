@@ -14,9 +14,10 @@ function buildMessage(d) {
     msg += `\n🏦 ${g.bank_label}：${fmt(g.amount)}（${g.count} 筆）`;
     if (g.overdue) msg += `，其中 ${g.overdue} 筆是之前排的還沒出`;
     if (g.missing_payee) msg += `\n   ⚠ ${g.missing_payee} 筆廠商收款帳號缺／有誤，匯出檔不會放`;
+    if (g.foreign) msg += `\n   🌏 ${g.foreign} 筆外幣，要另外匯，匯出檔不會放`;
     msg += '\n';
   }
-  msg += '\n' + '─'.repeat(26) + '\n請到營運部系統「帳單管理 → 💸 今日出款」匯出元大檔，銀行付完按「已出款」。';
+  msg += '\n' + '─'.repeat(26) + '\n請到營運部系統「帳單管理 → 💸 廠商出款」勾選後匯出元大檔，銀行付完按「已出款」。';
   return msg;
 }
 

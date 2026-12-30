@@ -41,5 +41,11 @@ supabase.from = (t) => { const T = DB[t] = DB[t] || []; const f = []; let op = '
   const BA = require('../src/services/bankAccounts'); await assert.rejects(BA.assertNew({ bank_code: '806', account_no: '1234-567890' }), /範例印刷行/); await BA.assertNew({ bank_code: '806', account_no: '1234567890' }, { exceptId: 'B1' });
   DB.vendor_payment_requests = DB.vendor_payment_requests.filter((x) => x.ext_ref !== 'flow:5');
   await assert.rejects(F.post({ ...b, ref: 'flow:4', payout_date: '2020-01-01' }), /早於/); await assert.rejects(F.post({ ...b, ref: 'flow:4', alloc: [{ store_erpid: '999', amount: 12000 }] }), /開帳清單/); assert.strictEqual(DB.vendor_payment_requests.length, 3);
+  // 外幣：用預估台幣入帳、不進元大檔、總表看得到誰送誰審
+  const VO = require('../src/services/vendorPayoutService'); const fb = { ...b, ref: 'flow:7', submitter_dept: '商城倉管部', approvals: '部門主管 乙、Louis 丙', fx: { cur: 'CNY', amount: 2666.67, rate: 4.5 }, payee: { name: '深圳工廠', bank_name: '中國銀行', account_no: '6222 1234', account_name: '深圳工廠' } };
+  await assert.rejects(F.post({ ...fb, fx: { ...fb.fx, rate: 4.6 } }), /對不起來/); await F.post(fb); const fr = DB.vendor_payment_requests.find((x) => x.ext_ref === 'flow:7');
+  assert.deepStrictEqual([fr.total_amount, fr.bank_account_id, fr.bank_snapshot.account_number], [12000, null, '6222 1234']); assert.ok(/甲（商城倉管部）｜審核：部門主管 乙、Louis 丙/.test(fr.internal_note));
+  const dayv = await VO.day(d); const it = dayv.items.find((x) => x.id === fr.id); assert.ok(/審核/.test(it.flow_note)); assert.strictEqual(it.payee.account_no, '6222 1234'); assert.strictEqual(dayv.groups[0].foreign, 1);
+  await assert.rejects(VO.exportYuanta({ date: d, bank_id: 'C1', request_ids: [] }), /勾選/); DB.company_bank_accounts[0].export_format = 'yuanta'; await assert.rejects(VO.exportYuanta({ date: d, bank_id: 'C1', request_ids: [fr.id] }), /外幣/); assert.ok(!fr.payout_exported_at);
   console.log('flowPayout ok'); process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -28,6 +28,7 @@ function check(b) {
   const sum = rows.reduce((s, r) => s + Number(r.amount), 0);
   if (sum !== total) throw new Error(`分攤合計 ${sum} 跟核准金額 ${total} 不一樣`);
   if (!b.payout_date) throw new Error('請選出款日');
+  if (b.fx && (!/^[A-Z]{3}$/.test(String(b.fx.cur)) || Math.round(Number(b.fx.amount) * Number(b.fx.rate)) !== total)) throw new Error('外幣金額、匯率跟台幣對不起來');
   return { ref: String(b.ref), total, rows: rows.map((r) => ({ store_erpid: String(r.store_erpid), amount: Number(r.amount) })) };
 }
 /** 純函式：新收款人的帳戶資料 */
@@ -99,6 +100,16 @@ async function payeeOf(p) {
   if (e2) { await supabase.from('billing_sources').delete().eq('id', s.id); throw new Error(`新增收款帳號失敗：${e2.message}`); }
   return { source_id: s.id, bank_account_id: a.id };
 }
+/** 外幣收款人：只認名稱，帳號記在請款單快照（格式不是台灣的，不建進廠商帳號） */
+async function foreignPayee(p) {
+  const n = { name: clip(p && p.name, 60), bank_name: clip(p && p.bank_name, 100), account_no: clip(p && p.account_no, 50), account_name: clip(p && p.account_name, 100) };
+  if (Object.values(n).some((v) => !v)) throw new Error('外幣收款人的名稱、銀行、帳號、戶名都要填');
+  const snap = { bank_name: n.bank_name, account_number: n.account_no, account_holder_name: n.account_name };
+  const { data: same, error } = await supabase.from('billing_sources').select('id, name, is_active, split_rules, rebate_pct').eq('source_type', 'vendor').eq('is_active', true).eq('name', n.name).limit(1); if (error) throw new Error(error.message);
+  if (same && same[0]) { const why = blockedOf(same[0]); if (why) throw new Error(`「${n.name}」${why}`); return { source_id: same[0].id, bank_account_id: null, bank_snapshot: snap }; }
+  const { data: s, error: e1 } = await supabase.from('billing_sources').insert({ source_type: 'vendor', name: n.name, short_name: n.name.slice(0, 20), notes: '諮詢頻道送審新增的外幣收款人' }).select('id').single();
+  if (e1) throw new Error(`新增收款人失敗：${e1.message}`); return { source_id: s.id, bank_account_id: null, bank_snapshot: snap };
+}
 const load = async (ref) => { const { data, error } = await supabase.from('vendor_payment_requests').select('*').eq('ext_ref', ref).maybeSingle(); if (error) throw new Error(error.message); return data; };
 
 async function post(b) {
@@ -112,9 +123,9 @@ async function post(b) {
   if (!row) {
     const targets = new Set((await vp.listTargets()).map((t) => String(t.store_erpid)));
     if (rows.some((r) => !targets.has(r.store_erpid))) throw new Error('有門市不在開帳清單內');
-    const pay = await payeeOf(b.payee);
+    const pay = b.fx ? await foreignPayee(b.payee) : await payeeOf(b.payee);
     const { data: src } = await supabase.from('billing_sources').select('name, short_name').eq('id', pay.source_id).maybeSingle();
-    const { data, error } = await insertRequest({ ...pay, ext_ref: ref, period: b.report_ym, title: clip(b.title, 100) || '送審出款', description: `諮詢頻道送審 #${ref.slice(5)}｜送審人 ${clip(b.submitter, 40)}\n${clip(b.description, 500)}`,
+    const { data, error } = await insertRequest({ ...pay, ...(b.fx ? { fx: { cur: b.fx.cur, amount: Number(b.fx.amount), rate: Number(b.fx.rate) } } : {}), internal_note: `送審：${clip(b.submitter, 40)}${b.submitter_dept ? `（${clip(b.submitter_dept, 20)}）` : ''}｜審核：${clip(b.approvals, 300) || '沒有紀錄'}`, internal_note_by: '諮詢頻道送審', internal_note_at: new Date().toISOString(), ext_ref: ref, period: b.report_ym, title: clip(b.title, 100) || '送審出款', description: `諮詢頻道送審 #${ref.slice(5)}｜送審人 ${clip(b.submitter, 40)}\n${clip(b.description, 500)}`,
       total_amount: total, remit_memo: `${b.report_ym.slice(5)}-${clip((src && (src.short_name || src.name)) || '', 20)}`, status: 'submitted', submitted_at: new Date().toISOString(), created_by_type: 'system' });
     if (error) { row = await load(ref); if (!row) throw new Error(error.message); } else {
       row = data;
