@@ -4,7 +4,8 @@
 //   2026-12-30 Louis：每家先按「確認 OK」（approve，不凍結），全部門市都確認後才能關整個月（close，一次存快照）；確認後數字又變的要重新確認
 //   總經理退回可以勾異常項目＋備註（returns，2026-12-30）→ 營運部逐項按已確認 → 營運部主管按完成（submit＋request）→ 總經理才能再審；退回處理中不能關帳
 //   月報上還有沒處理的提醒（monthlyReport 的 blockers，例：費用單憑證還沒核對）→ 不能按完成、不能送審（2026-12-30 Louis）
-//   一次送多家＝同一張卡（close_request_ref），那張卡的門市都處理完才結案
+//   一次送多家＝同一張卡（close_request_ref），那張卡的門市都確認或退回了就結案（2026-12-30 Louis：審完就要從待處理消失，不等關帳）
+//   全部門市都確認後另放一張「可以關帳了」（ref＝ym:close），關完帳或有門市又被退回就收掉
 const axios = require('axios');
 const supabase = require('../config/supabase');
 const MR = require('./monthlyReport');
@@ -66,16 +67,28 @@ async function request(ym, stores, { by, app, of }) {
 
 /** 處理完的門市所屬審核卡：全部處理完才結案；退回一定通知送審的人。諮詢頻道失敗不影響關帳 */
 async function settle(ym, rows, action, by, reason) {
+  const told = new Set();   // 整月關帳會有很多張卡，同一個送審人只通知一次
   for (const ref of [...new Set(rows.map((r) => r.close_request_ref).filter(Boolean))]) {
     try {
       const mine = rows.filter((r) => r.close_request_ref === ref);
-      const left = must(await supabase.from('store_month_reports').select('store_erpid').eq('close_request_ref', ref).eq('status', 'review'));
+      const left = must(await supabase.from('store_month_reports').select('store_erpid, approved_at').eq('close_request_ref', ref).eq('status', 'review')).filter((r) => !r.approved_at);
       if (left.length && action !== 'return') continue;
       const nm = await names(mine.map((r) => r.store_erpid));
-      await market('/result', { ref, ym, done: !left.length, returned: action === 'return', stores: mine.map((r) => nm[r.store_erpid] || r.store_erpid),
-        submitter_app: mine[0].close_request_app, by_name: by, note: reason || '', url: action === 'return' && mine.length === 1 ? `${FRONT}/monthly-report?store=${encodeURIComponent(mine[0].store_erpid)}&ym=${ym}` : undefined });
+      const to = mine[0].close_request_app; const skip = action === 'close' && told.has(to); told.add(to);
+      await market('/result', { ref, ym, done: !left.length, returned: action === 'return', closed: action === 'close', stores: mine.map((r) => nm[r.store_erpid] || r.store_erpid),
+        submitter_app: skip ? null : to, by_name: by, note: reason || '', url: action === 'return' && mine.length === 1 ? `${FRONT}/monthly-report?store=${encodeURIComponent(mine[0].store_erpid)}&ym=${ym}` : undefined });
     } catch (e) { console.warn('[monthClose settle]', ref, e.message); }
   }
+}
+
+/** 「可以關帳了」那張卡：每一家都確認了就放，關完帳或又有門市退回就收掉。失敗不影響關帳 */
+async function closeCard(ym, action, by, app) {
+  try {
+    if (action !== 'approve') { await market('/result', { ref: `${ym}:close`, ym, done: true, canceled: action === 'return', by_name: by }); return; }
+    const { list } = await monthStores(ym); const rows = must(await supabase.from('store_month_reports').select('store_erpid, status, approved_at').eq('ym', ym));
+    const ok = new Set(rows.filter((r) => r.status === 'closed' || (r.status === 'review' && r.approved_at)).map((r) => String(r.store_erpid)));
+    if (list.every((s) => ok.has(String(s.store_erpid)))) await market('/ready', { ref: `${ym}:close`, ym, count: list.length, submitter_app: app || CLOSE_APPROVER, approver_app: CLOSE_APPROVER });
+  } catch (e) { console.warn('[monthClose closeCard]', ym, e.message); }
 }
 
 /** 每一家還沒處理完的提醒 → { store: [文字] }；月報算不出來也算沒處理完 */
@@ -130,6 +143,7 @@ async function setStatus({ ym, stores, action, reason, by, app, seen, items, rol
         const snap = await MR.build(ym, store);
         if (seen && (Math.round(snap.totals.total_in) !== Number(seen.total_in) || Math.round(snap.totals.total_out) !== Number(seen.total_out))) throw new Error('你打開之後，這份月報的數字又變了，請重新看過再確認');
         await save(store, { approved_at: now, approved_by: by, approved_seen: { rows: rowsOf(snap) } });
+        settled.push(c);
       } else if (action === 'unlock') {   // 之前一家一家先關掉的：整個月還沒關完，改回「已確認、還沒關帳」，帳才改得到
         if (s0 !== 'closed') { skip('還沒關帳'); continue; }
         if (c.imported) { skip('試算表匯入的月份不能改回'); continue; }
@@ -153,6 +167,7 @@ async function setStatus({ ym, stores, action, reason, by, app, seen, items, rol
     catch (e) { ask.forEach((store) => out.push({ store, error: e.message })); }
   }
   await settle(ym, settled.map((c) => ({ ...c, store_erpid: String(c.store_erpid || '') })), action, by, action === 'return' ? returnText(flags, why) : why);
+  if (settled.length) await closeCard(ym, action, by, settled[0].close_request_app);
   return out;
 }
 
@@ -191,6 +206,7 @@ async function closeMonth(ym, by) {
     catch (e) { out.push({ store, error: e.message }); }
   }
   await settle(ym, todo.filter((s) => out.some((x) => x.store === s && x.ok)).map((s) => ({ ...of[s], store_erpid: s })), 'close', by, '');
+  if (!(await unfinished(ym))) await closeCard(ym, 'close', by);
   const bad = out.filter((x) => x.error); if (bad.length) throw E(500, `${say(bad.map((x) => x.store))} 沒有存成功，請再按一次「關帳」`);
   return out;
 }

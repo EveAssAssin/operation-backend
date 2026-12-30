@@ -30,13 +30,14 @@ test('送審 → 關帳 → 卡片全部處理完才結案', async () => {
   out = 41; assert.match((await run('approve', ['A'], { seen: { total_in: 100, total_out: 40 } }))[0].error, /又變了/); assert.ok(!rows['2026-10|A'].approved_at);
   await run('approve', ['A'], { seen: { total_in: 100, total_out: 41 } });
   assert.equal(rows['2026-10|A'].status, 'review'); assert.equal(await st(), 'ok,todo');            // 確認≠關帳
-  await assert.rejects(run('close'), /還有 1 家沒確認.*乙店/); await run('approve', ['B']); assert.equal(sent.length, 1);
+  await assert.rejects(run('close'), /還有 1 家沒確認.*乙店/); assert.equal(sent.length, 1); await run('approve', ['B']);
+  assert.deepEqual(sent.slice(1).map((x) => [x[0], x[1].ref === rows['2026-10|A'].close_request_ref, x[1].done]), [['/result', true, true], ['/ready', false, undefined]]); assert.equal(sent[1][1].closed, false); sent.length = 1;   // 兩家都確認 → 審核卡結案＋放「可以關帳了」
   bump.A = 5; await assert.rejects(run('close'), /甲店 的數字又變了/); assert.equal(await st(), 'todo,ok'); assert.equal((await MC.pending()).find((x) => x.store === 'A').changed, true);   // 連動改到甲店 → 重新確認，乙店也不關
   assert.deepEqual(MC.changedOf(rows['2026-10|A'].approved_seen, { left: [{ rows: [{ code: 'rent', name: '租金', amount: 46 }] }], revenue: { receipt_total: { name: '實收', amount: 100 } } }), [{ code: 'rent', name: '租金', was: 41, now: 46 }]);
-  await run('approve', ['A']); mkErr = '連不上'; await assert.rejects(run('close'), /拿不到/); mkErr = null; boom = true; await assert.rejects(run('close'), /算不出來/); boom = false; assert.equal(await st(), 'ok,ok');
+  await run('approve', ['A']); sent.length = 1; mkErr = '連不上'; await assert.rejects(run('close'), /拿不到/); mkErr = null; boom = true; await assert.rejects(run('close'), /算不出來/); boom = false; assert.equal(await st(), 'ok,ok');
   assert.equal((await MC.pending()).find((x) => x.store === 'Z').state, 'none');
   assert.equal((await run('close')).filter((x) => x.ok).length, 2); assert.equal(rows['2026-10|A'].status, 'closed'); assert.equal(rows['2026-10|A'].snapshot.left[0].rows[0].amount, 46);
-  assert.equal(sent.length, 2); assert.equal(sent[1][1].done, true); assert.equal((await MC.pending()).length, 0);
+  assert.equal(sent.length, 3); assert.equal(sent[1][1].done && sent[1][1].closed, true); assert.deepEqual([sent[2][1].ref, sent[2][1].canceled], ['2026-10:close', false]); assert.equal((await MC.pending()).length, 0);
   assert.match((await run('unlock', ['A']))[0].skip, /全部關帳/);
   Object.assign(rows['2026-10|B'], { status: 'review', approved_at: null }); assert.ok((await run('unlock', ['A']))[0].ok); assert.equal(await st(), 'ok,todo'); Object.assign(rows['2026-10|A'], { status: 'closed' }); bump.A = 0;
 });
@@ -46,8 +47,9 @@ test('退回要寫原因、清掉送審；重開後可以重送', async () => {
   await run('return', ['A'], { reason: '租金不對' });
   assert.equal(rows['2026-10|A'].status, 'draft'); assert.equal(rows['2026-10|A'].close_request_ref, null);
   assert.equal(sent[0][1].returned, true); assert.equal(sent[0][1].note, '租金不對'); assert.equal(sent[0][1].submitter_app, '1');
-  await run('submit', ['A']); await run('return', ['A'], { reason: '還沒送審就取消完成' });      // 沒送過審核 → 不動諮詢頻道
-  assert.equal(rows['2026-10|A'].status, 'draft'); assert.equal(sent.length, 1);
+  assert.deepEqual([sent[1][1].ref, sent[1][1].canceled], ['2026-10:close', true]);
+  await run('submit', ['A']); await run('return', ['A'], { reason: '還沒送審就取消完成' });      // 沒送過審核 → 不通知送審人
+  assert.equal(rows['2026-10|A'].status, 'draft'); assert.equal(sent.filter((x) => x[1].returned).length, 1);
   assert.ok((await run('submit', ['A']))[0].ok);
 });
 
@@ -64,7 +66,7 @@ test('退回勾項目 → 逐項確認 → 主管按完成 → 才能再審', as
   await assert.rejects(ok('x'), /找不到/); await ok('rent', { reply: '已刪掉一筆' }); await ok('water'); await ok('water', { done: false }); assert.match((await go('submit', { role: 'operation_lead' }))[0].skip, /1 項.*水費/); await ok('water');
   assert.match((await go('submit', { role: 'operation_accounting' }))[0].skip, /主管/); assert.equal(r().status, 'draft');
   assert.ok((await go('submit', { role: 'operation_lead' }))[0].ok); assert.ok((await go('request'))[0].ok);
-  assert.ok(r().returns[0].resent_at); assert.equal(r().returns[0].items[0].reply, '已刪掉一筆'); assert.match(sent[1][1].note, /乙店：上次退回的 2 項已重新確認/);
+  assert.ok(r().returns[0].resent_at); assert.equal(r().returns[0].items[0].reply, '已刪掉一筆'); assert.match(sent.find((x) => x[0] === '/request')[1].note, /乙店：上次退回的 2 項已重新確認/);
   const p2 = await p11(); assert.deepEqual([p2.state, p2.again], ['todo', true]);
   await assert.rejects(ok('rent'), /沒有退回/);
   await go('approve'); await go('return', { items: [{ code: 'water', name: '水費' }] }); assert.equal(r().approved_at, null); assert.equal(r().returns.length, 2);          // 可以再退一次，舊的留著
