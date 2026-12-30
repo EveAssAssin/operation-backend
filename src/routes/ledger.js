@@ -452,9 +452,14 @@ router.post('/report/status', canEdit, async (req, res) => {
   try {
     const b = req.body || {}, action = String(b.action || ''), ym = String(b.ym || '');
     if (!['submit', 'request', 'return'].includes(action) && !isBoss(req)) return bad(res, '關帳／重開只有最高管理者可以做', 403);
-    const results = await MC.setStatus({ ym, stores: b.stores, action, reason: b.reason, by: who(req), app: req.user.member_id });
+    const results = await MC.setStatus({ ym, stores: b.stores, action, reason: b.reason, by: who(req), app: req.user.member_id, role: req.user.role });
     res.json({ success: true, data: { action, ym, results, done: results.filter((x) => x.ok).length } });
   } catch (e) { if (e.status) return bad(res, e.message, e.status); fail(res, e); }
+});
+// 總經理退回的項目：逐項按已確認、寫回覆（2026-12-30）
+router.post('/report/return-item', canEdit, async (req, res) => {
+  try { const b = req.body || {}; await MC.confirmItem({ ym: b.ym, store: b.store, code: String(b.code || ''), done: b.done, reply: b.reply, by: who(req) }); res.json({ success: true }); }
+  catch (e) { if (e.status) return bad(res, e.message, e.status); fail(res, e); }
 });
 router.post('/report/reviewer-note', canEdit, async (req, res) => {
   try {

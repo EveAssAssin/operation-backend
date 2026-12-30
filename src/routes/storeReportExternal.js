@@ -47,9 +47,9 @@ const lineView = (l) => ({
 });
 /** 給外面看的月報：拿掉股東名單；lines＝每個科目帶明細 */
 function managerView(snap, rep, { lines = false } = {}) {
-  const rows = (groups) => (groups || []).map((g) => ({ name: g.name, total: r0(g.total), rows: (g.rows || []).filter((r) => r.amount).map((r) => ({ name: r.name, amount: r0(r.amount), ...(lines ? { lines: (r.lines || []).map(lineView) } : {}) })) }));
+  const rows = (groups) => (groups || []).map((g) => ({ name: g.name, total: r0(g.total), rows: (g.rows || []).filter((r) => r.amount).map((r) => ({ name: r.name, amount: r0(r.amount), ...(lines ? { code: r.code, lines: (r.lines || []).map(lineView) } : {}) })) }));
   const rv = snap.revenue || {};
-  const pick = (k) => (rv[k] ? { name: rv[k].name, amount: rv[k].amount == null ? null : r0(rv[k].amount) } : null);
+  const pick = (k) => (rv[k] ? { ...(lines ? { code: k } : {}), name: rv[k].name, amount: rv[k].amount == null ? null : r0(rv[k].amount) } : null);
   const t = snap.totals || {};
   return {
     store: snap.store, store_name: snap.store_name, ym: snap.ym, closed_at: rep.closed_at,
@@ -229,7 +229,8 @@ router.get('/close/preview', async (req, res) => {
     const closed = !!(rep && rep.status === 'closed' && rep.snapshot);
     const d = closed ? rep.snapshot : await require('../services/monthlyReport').build(ym, store, { withLines: true });
     await LV.decorateReport(d, { role: 'super_admin' }).catch((e) => console.warn('[close preview vouchers]', e.message));   // 憑證讀不到不擋審核
-    res.json({ success: true, data: { ...managerView(d, rep || {}, { lines: true }), closed: true, status: rep ? rep.status : 'draft', warnings: d.warnings || [], seen: { total_in: r0(d.totals.total_in), total_out: r0(d.totals.total_out) } } });
+    res.json({ success: true, data: { ...managerView(d, rep || {}, { lines: true }), closed: true, status: rep ? rep.status : 'draft', warnings: d.warnings || [], approved_at: (rep && rep.status === 'review' && rep.approved_at) || null, changed: rep && rep.status === 'review' ? MC.changedOf(rep.approved_seen, d) : [],
+      last_return: (rep && rep.returns && rep.returns[rep.returns.length - 1]) || null, seen: { total_in: r0(d.totals.total_in), total_out: r0(d.totals.total_out) } } });
   } catch (e) { bad(res, e.message, 500); }
 });
 router.get('/close/line', async (req, res) => {
@@ -241,10 +242,11 @@ router.get('/close/line', async (req, res) => {
 });
 router.post('/close', async (req, res) => {
   const b = req.body || {};
-  if (!['close', 'return'].includes(b.action)) return bad(res, 'action 要是 close／return');
-  if (b.action === 'close' && !b.seen) return bad(res, '請先打開月報看過再關帳');
+  if (!['approve', 'return', 'unlock', 'close'].includes(b.action)) return bad(res, '請重新整理頁面再試');
+  if (b.action === 'approve' && !b.seen) return bad(res, '請先打開月報看過再確認');
+  if (b.action === 'close' && b.store) return bad(res, '現在改成全部門市確認後一次關帳，請重新整理頁面');   // 舊頁面的單店關帳
   try {
-    const [r] = await MC.setStatus({ ym: b.ym, stores: [String(b.store || '')].filter(Boolean), action: b.action, reason: b.reason, seen: b.seen, by: b.by, app: b.app });
+    const [r] = await MC.setStatus({ ym: b.ym, stores: Array.isArray(b.stores) ? b.stores : [String(b.store || '')].filter(Boolean), action: b.action, reason: b.reason, items: b.action === 'return' ? b.items || [] : undefined, seen: b.seen, by: b.by, app: b.app });
     if (!r.ok) return bad(res, r.error || r.skip, 409);
     res.json({ success: true });
   } catch (e) { bad(res, e.message, e.status || 500); }

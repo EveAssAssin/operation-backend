@@ -777,14 +777,23 @@ async function bookMonth(ym, { fresh } = {}) {
 }
 function clearBookCache() { bookCache.clear(); }
 
-/** 全部門市一覽（每店一列：實收、總支出、盈餘） */
-async function overview(ym) {
-  if (!YM.test(ym)) throw new Error('ym 要是 YYYY-MM');
+/** 要出月報的門市；units＝全部單位 */
+async function storeList() {
   // 只出「門市」：departments.report_kind＝store（migration 020；NULL＝名稱「…店」當門市）
   const { data: units } = await supabase.from('departments').select('store_erpid, store_name, is_active, report_kind').eq('is_active', true).order('store_name');
   const isStore = (u) => u.report_kind === 'store' || (u.report_kind == null && /店$/.test(String(u.store_name || '')));
-  const list = (units || []).filter((s) => s.store_erpid && isStore(s));
-  const [mkt, aimin, planning, storehouse, contracts, sales] = await Promise.all([marketMonth(ym, list.map((s) => s.store_erpid)), aiminMonth(ym), planningMonth(ym), storehouseMonth(ym), rentContracts(), salesMonth(ym)]);
+  return { units, list: (units || []).filter((s) => s.store_erpid && isStore(s)) };
+}
+/** 一次算很多家時共用的外部資料（build 的 opts） */
+async function sharedFor(ym, list) {
+  const [market, aimin, planning, storehouse, contracts, sales] = await Promise.all([marketMonth(ym, list.map((s) => s.store_erpid)), aiminMonth(ym), planningMonth(ym), storehouseMonth(ym), rentContracts(), salesMonth(ym)]);
+  return { market, aimin, planning, storehouse, contracts, sales };
+}
+
+/** 全部門市一覽（每店一列：實收、總支出、盈餘） */
+async function overview(ym) {
+  if (!YM.test(ym)) throw new Error('ym 要是 YYYY-MM');
+  const { units, list } = await storeList(); const shared = await sharedFor(ym, list); const mkt = shared.market, aimin = shared.aimin;
   // 已關帳的店用關帳快照（試算表匯入的月份也在這裡），跟單店月報一致
   const { data: closedRows } = await supabase.from('store_month_reports').select('store_erpid, snapshot').eq('ym', ym).eq('status', 'closed');
   const snaps = Object.fromEntries((closedRows || []).filter((r) => r.snapshot).map((r) => [String(r.store_erpid), r.snapshot]));
@@ -794,8 +803,8 @@ async function overview(ym) {
     while (i < list.length) {
       const s = list[i++];
       try {
-        const r = snaps[String(s.store_erpid)] ? { ...snaps[String(s.store_erpid)], status: 'closed' } : await build(ym, s.store_erpid, { market: mkt, aimin, planning, storehouse, contracts, sales });
-        out.push({ store: s.store_erpid, store_name: s.store_name, status: r.status, requested: !!(r.report && r.report.close_request_ref), total_in: r.totals.total_in, total_out: r.totals.total_out, profit: r.totals.profit,
+        const r = snaps[String(s.store_erpid)] ? { ...snaps[String(s.store_erpid)], status: 'closed' } : await build(ym, s.store_erpid, shared);
+        out.push({ store: s.store_erpid, store_name: s.store_name, status: r.status, approved: r.status === 'review' && !!(r.report && r.report.approved_at), requested: !!(r.report && r.report.close_request_ref), returned: !!require('./monthClose').openReturn(r.report), total_in: r.totals.total_in, total_out: r.totals.total_out, profit: r.totals.profit,
           sales_total: r.totals.sales_total, receipt_total: r.totals.receipt_filled ? r.totals.receipt_total : null,
           glasses_sales: r.totals.glasses_sales != null ? r.totals.glasses_sales : (r.revenue.glasses_sales ? r.revenue.glasses_sales.amount : null),
           contact_sales: r.totals.contact_sales != null ? r.totals.contact_sales : (r.revenue.contact_sales ? r.revenue.contact_sales.amount : null),
@@ -836,4 +845,5 @@ async function overview(ym) {
 }
 
 module.exports = {
+  storeList, sharedFor,
   rentChecks, salesMonth, rentBasics, rentContracts, rentForMonth, storehouseMonth, clearStorehouseCache, SH_DEFAULT, bookMonth, clearBookCache, planningMonth, aiminMonth, build, overview, accounts, settings, marketMonth, YM, GROUP_NAME, SOURCE_NAME };

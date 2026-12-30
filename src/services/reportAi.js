@@ -122,7 +122,7 @@ async function applyAck(p, by) {
 }
 async function applyStatus(p, user) {
   if (p.action !== 'submit' && user.role !== 'super_admin') throw new Error('關帳／重開只有最高管理者可以確認');
-  return require('./monthClose').setStatus({ ym: p.ym, stores: p.stores || [], action: p.action, reason: p.reason, by: user.name || user.member_id, app: user.member_id });
+  return require('./monthClose').setStatus({ ym: p.ym, stores: p.stores || [], action: p.action, reason: p.reason, by: user.name || user.member_id, app: user.member_id, role: user.role });
 }
 
 async function apply(id, user) {
