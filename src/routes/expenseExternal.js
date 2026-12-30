@@ -37,5 +37,6 @@ const FP = require('../services/flowPayout');
 router.get('/flow/meta', w(() => FP.meta()));
 router.post('/flow/payee-check', w((req) => FP.payeeCheck(req.body || {})));
 router.post('/flow/post', w((req) => FP.post(req.body || {})));
+router.post('/flow/paid', w((req) => FP.paid((req.body || {}).ref)));
 router.post('/flow/status', w((req) => FP.status(((req.body || {}).refs || []).map(String))));
 module.exports = router;

@@ -47,7 +47,7 @@ async function listEligibleRequests({ period } = {}) {
   // 1) 撈所有 approved 請款
   let q = supabase.from('vendor_payment_requests')
     .select('id, request_no, period, title, total_amount, payout_amount, source_id, bank_account_id, remit_memo, approved_at, source:billing_sources(name, short_name), bank_account:vendor_bank_accounts(*)')
-    .eq('status', 'approved')
+    .eq('status', 'approved').is('fx', null)   // 外幣由 Louis 自己匯
     .order('approved_at', { ascending: true });
   if (period) q = q.eq('period', period);
   const { data, error } = await q;

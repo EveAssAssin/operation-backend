@@ -117,8 +117,7 @@ async function post(b) {
   const by = clip(b.by, 60) || '會計';
   const subject = await LS.mustGet(b.subject_id);
   if (String(b.payout_date) < payout.twToday()) throw new Error('出款日不能早於今天');
-  const banks = await payout.listBanks();
-  const bank = banks.find((x) => x.id === b.payout_bank_id); if (!bank) throw new Error('請選從哪個帳戶付');
+  const bank = b.fx ? null : (await payout.listBanks()).find((x) => x.id === b.payout_bank_id); if (!b.fx && !bank) throw new Error('請選從哪個帳戶付');
   let row = await load(ref);
   if (!row) {
     const targets = new Set((await vp.listTargets()).map((t) => String(t.store_erpid)));
@@ -144,7 +143,7 @@ async function post(b) {
     row = await vp.approveRequest(row.id, null, { report_ym: b.report_ym, subject_id: subject.id }, by);
   }
   const posting = await vp.postNow(row.id);   // 會計通過＝入帳（不等付款）
-  await payout.setPayout(row.id, { payout_date: b.payout_date, payout_bank_id: bank.id }, by);
+  if (!b.fx) await payout.setPayout(row.id, { payout_date: b.payout_date, payout_bank_id: bank.id }, by);
   const done = await load(ref);
   const { data: bill } = await supabase.from('bills').select('bill_no').eq('id', done.linked_bill_id).maybeSingle();
   return { request_id: done.id, request_no: done.request_no, bill_no: bill && bill.bill_no, report_ym: b.report_ym, notes: (posting && posting.shifted) || [], payout_date: b.payout_date };
@@ -155,4 +154,9 @@ async function status(refs) {
   if (error) throw new Error(error.message);
   return (data || []).map((r) => ({ ref: r.ext_ref, paid: r.status === 'paid', paid_at: r.paid_at }));
 }
-module.exports = { meta, post, status, checkPayee, payeeCheck, _test: { check } };
+/** 外幣：Louis 自己匯完按「已匯款」（不經過會計的今日出款） */
+async function paid(ref) {
+  const row = await load(String(ref)); if (!row || !row.fx) throw new Error('找不到這筆外幣出款');
+  if (row.status !== 'paid') await vp.markPaid(row.id, null); return true;
+}
+module.exports = { meta, post, status, paid, checkPayee, payeeCheck, _test: { check } };

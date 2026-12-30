@@ -39,7 +39,7 @@ async function saveBank(payload = {}, id = null) {
 
 // ── 廠商收款帳戶：請款指定的 → 外部系統帶來的快照 → 廠商預設帳戶 ──
 async function payeeMap(reqs) {
-  const srcIds = [...new Set(reqs.filter(r => !r.bank_account && !r.fx).map(r => r.source_id).filter(Boolean))];
+  const srcIds = [...new Set(reqs.filter(r => !r.bank_account).map(r => r.source_id).filter(Boolean))];
   const bySrc = {};
   if (srcIds.length) {
     const { data } = await supabase.from('vendor_bank_accounts').select('*').in('source_id', srcIds)
@@ -49,11 +49,6 @@ async function payeeMap(reqs) {
   const out = {};
   for (const r of reqs) {
     let p = null;
-    if (r.fx) {   // 外幣：不進元大檔，帳號原樣顯示給會計另外匯
-      const b = r.bank_snapshot || {};
-      out[r.id] = { bank_name: b.bank_name, account_no: b.account_number, account_name: b.account_holder_name, from: 'foreign', problem: '外幣要另外匯，不放進元大檔' };
-      continue;
-    }
     if (r.bank_account) p = { ...r.bank_account, from: 'request' };
     else if (r.bank_snapshot && r.bank_snapshot.account_number) {
       const b = r.bank_snapshot;
@@ -90,9 +85,10 @@ async function allocSums(ids) {
 
 // ── 設定／取消出款日 ─────────────────────────────────────
 async function setPayout(id, { payout_date, payout_bank_id } = {}, actor) {
-  const { data: r, error } = await supabase.from('vendor_payment_requests').select('id, status, total_amount, payout_amount, request_no').eq('id', id).maybeSingle();
+  const { data: r, error } = await supabase.from('vendor_payment_requests').select('id, status, total_amount, payout_amount, request_no, fx').eq('id', id).maybeSingle();
   if (error) throw new Error(error.message);
   if (!r) throw new Error('找不到請款');
+  if (r.fx) throw new Error('外幣由 Louis 自己匯，不排出款');
   if (r.status !== 'approved') throw new Error('先按「通過」才能排出款日（目前：' + r.status + '）');
   if (!payout_date) {   // 取消排程
     const { data } = await supabase.from('vendor_payment_requests').update({ payout_date: null, payout_bank_id: null, payout_set_by: actor || null, payout_set_at: new Date().toISOString() }).eq('id', id).select().single();
@@ -114,7 +110,7 @@ async function setPayout(id, { payout_date, payout_bank_id } = {}, actor) {
   return data;
 }
 
-const SEL = 'id, fx, ext_ref, internal_note, request_no, title, period, total_amount, payout_amount, gross_amount, rebate_amount, intermediary_amount, intermediary_snapshot, status, source_id, payout_date, payout_bank_id, payout_exported_at, bank_snapshot, remit_memo, source:billing_sources(name, tax_id, intermediary), bank_account:vendor_bank_accounts(*)';
+const SEL = 'id, ext_ref, internal_note, request_no, title, period, total_amount, payout_amount, gross_amount, rebate_amount, intermediary_amount, intermediary_snapshot, status, source_id, payout_date, payout_bank_id, payout_exported_at, bank_snapshot, remit_memo, source:billing_sources(name, tax_id, intermediary), bank_account:vendor_bank_accounts(*)';
 
 // ── 某天要出的款（含之前排了還沒出的＝逾期）──────────────
 async function day(date) {
@@ -130,17 +126,17 @@ async function day(date) {
     id: r.id, request_no: r.request_no, title: r.title, period: r.period,
     vendor: r.source?.name || null, amount: RB.payAmt(r), billed: Number(r.total_amount || 0), rebate: r.rebate_amount != null ? Number(r.rebate_amount) : null,
     intermediary: interPayee(r) ? { name: interPayee(r).name, amount: interPayee(r).amount, problem: interPayee(r).problem } : null,
-    fx: r.fx || null, flow_note: r.ext_ref ? r.internal_note || null : null,   // 諮詢頻道送審：誰送、誰審
+    flow_note: r.ext_ref ? r.internal_note || null : null,   // 諮詢頻道送審：誰送、誰審
     payout_date: r.payout_date, overdue: r.payout_date < d, exported_at: r.payout_exported_at,
     bank_id: r.payout_bank_id, bank_label: bankById[r.payout_bank_id]?.label || '（沒選出款銀行）',
-    payee: payees[r.id] ? { bank_code: payees[r.id].bank_code, branch_code: payees[r.id].branch_code, bank_name: payees[r.id].bank_name, account_no: r.fx ? payees[r.id].account_no : undefined, account_no_tail: String(payees[r.id].account_no || '').slice(-5), account_name: payees[r.id].account_name, from: payees[r.id].from, problem: payees[r.id].problem } : null,
+    payee: payees[r.id] ? { bank_code: payees[r.id].bank_code, branch_code: payees[r.id].branch_code, account_no_tail: String(payees[r.id].account_no || '').slice(-5), account_name: payees[r.id].account_name, from: payees[r.id].from, problem: payees[r.id].problem } : null,
   }));
   const groups = {};
   for (const it of items) {
-    const g = groups[it.bank_id || 'none'] = groups[it.bank_id || 'none'] || { bank_id: it.bank_id, bank_label: it.bank_label, count: 0, amount: 0, overdue: 0, missing_payee: 0, foreign: 0, exported: 0 };
+    const g = groups[it.bank_id || 'none'] = groups[it.bank_id || 'none'] || { bank_id: it.bank_id, bank_label: it.bank_label, count: 0, amount: 0, overdue: 0, missing_payee: 0, exported: 0 };
     g.count++; g.amount += it.amount + (it.intermediary ? it.intermediary.amount : 0); if (it.overdue) g.overdue++;
     if (it.intermediary && it.intermediary.problem) g.missing_payee++;
-    if (it.fx) g.foreign++; else if (!it.payee || it.payee.problem) g.missing_payee++;
+    if (!it.payee || it.payee.problem) g.missing_payee++;
     if (it.exported_at) g.exported++;
   }
   return {
@@ -163,7 +159,7 @@ async function upcoming(days = 14) {
 // 通過了但還沒排出款日
 async function unscheduled() {
   const { data, error } = await supabase.from('vendor_payment_requests').select('id, request_no, title, total_amount, payout_amount, approved_at, source:billing_sources(name)')
-    .eq('status', 'approved').is('payout_date', null).order('approved_at');
+    .eq('status', 'approved').is('payout_date', null).is('fx', null).order('approved_at');
   if (error) throw new Error(error.message);
   return (data || []).map(r => ({ id: r.id, request_no: r.request_no, title: r.title, vendor: r.source?.name || null, amount: RB.payAmt(r), approved_at: r.approved_at }));
 }
