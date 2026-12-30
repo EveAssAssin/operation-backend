@@ -12,7 +12,7 @@ function from(t) {
   return q;
 }
 stub('../src/config/supabase', { from });
-let out = 40, boom = false, mkErr = null; const bump = {}; stub('../src/services/monthlyReport', { YM: /^\d{4}-\d{2}$/, build: async (ym, store) => { if (boom) throw new Error('壞'); return { store, totals: { total_in: 100, total_out: out }, revenue: { receipt_total: { name: '實收', amount: 100 } }, left: [{ rows: [{ code: 'rent', name: '租金', amount: out + (bump[store] || 0) }] }], right: [] }; }, storeList: async () => ({ list: [{ store_erpid: 'A', store_name: '甲店' }, { store_erpid: 'B', store_name: '乙店' }, { store_erpid: 'Z', store_name: '商城' }] }), sharedFor: async () => ({ market: { error: mkErr }, aimin: {} }), overview: async () => ({ stores: [{ store: 'A' }, { store: 'B' }] }) });
+let out = 40, boom = false, mkErr = null; const blk = {}; const bump = {}; stub('../src/services/monthlyReport', { YM: /^\d{4}-\d{2}$/, build: async (ym, store) => { if (boom) throw new Error('壞'); return { store, blockers: blk[store], totals: { total_in: 100, total_out: out }, revenue: { receipt_total: { name: '實收', amount: 100 } }, left: [{ rows: [{ code: 'rent', name: '租金', amount: out + (bump[store] || 0) }] }], right: [] }; }, storeList: async () => ({ list: [{ store_erpid: 'A', store_name: '甲店' }, { store_erpid: 'B', store_name: '乙店' }, { store_erpid: 'Z', store_name: '商城' }] }), sharedFor: async () => ({ market: { error: mkErr }, aimin: {} }), overview: async () => ({ stores: [{ store: 'A' }, { store: 'B' }] }) });
 const sent = []; let down = false;
 stub('axios', { post: async (u, d) => { if (down) throw new Error('down'); sent.push([u.split('month-close')[1], d]); } });
 const MC = require('../src/services/monthClose');
@@ -69,4 +69,14 @@ test('退回勾項目 → 逐項確認 → 主管按完成 → 才能再審', as
   await assert.rejects(ok('rent'), /沒有退回/);
   await go('approve'); await go('return', { items: [{ code: 'water', name: '水費' }] }); assert.equal(r().approved_at, null); assert.equal(r().returns.length, 2);          // 可以再退一次，舊的留著
   await ok('water'); await go('submit', { role: 'operation_lead' }); await go('request'); assert.ok((await go('approve'))[0].ok); assert.equal((await p11()).state, 'ok');
+});
+
+test('還有提醒沒處理：不能按完成、不能送審；其他門市照過', async () => {
+  const go = (action) => MC.setStatus({ ym: '2026-09', stores: ['A', 'B'], action, ...me }); const by = (l) => Object.fromEntries(l.map((x) => [x.store, x]));
+  blk.A = ['分店支出雜項：1 筆費用單憑證還沒核對'];
+  let r = by(await go('submit')); assert.match(r.A.skip, /還有 1 項提醒沒處理：分店支出雜項/); assert.ok(r.B.ok); assert.ok(!rows['2026-09|A']);
+  delete blk.A; assert.ok(by(await go('submit')).A.ok);
+  blk.B = ['新的提醒']; r = by(await go('request')); assert.ok(r.A.ok); assert.match(r.B.skip, /新的提醒/); assert.ok(!rows['2026-09|B'].close_request_ref);   // 按完成之後才冒出來的也擋
+  delete blk.B; assert.ok(by(await go('request')).B.ok);
+  Object.assign(rows['2026-09|A'], { status: 'draft', close_request_ref: null }); boom = true; assert.match(by(await go('submit')).A.skip, /算不出來/); boom = false;
 });

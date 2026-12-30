@@ -3,6 +3,7 @@
 //   關帳後店長、股東、月報檢視者才看得到（routes/storeReportExternal.js 只給 closed）
 //   2026-12-30 Louis：每家先按「確認 OK」（approve，不凍結），全部門市都確認後才能關整個月（close，一次存快照）；確認後數字又變的要重新確認
 //   總經理退回可以勾異常項目＋備註（returns，2026-12-30）→ 營運部逐項按已確認 → 營運部主管按完成（submit＋request）→ 總經理才能再審；退回處理中不能關帳
+//   月報上還有沒處理的提醒（monthlyReport 的 blockers，例：費用單憑證還沒核對）→ 不能按完成、不能送審（2026-12-30 Louis）
 //   一次送多家＝同一張卡（close_request_ref），那張卡的門市都處理完才結案
 const axios = require('axios');
 const supabase = require('../config/supabase');
@@ -77,6 +78,14 @@ async function settle(ym, rows, action, by, reason) {
   }
 }
 
+/** 每一家還沒處理完的提醒 → { store: [文字] }；月報算不出來也算沒處理完 */
+async function blockersOf(ym, stores) {
+  if (!stores.length) return {};
+  const shared = await MR.sharedFor(ym, stores.map((s) => ({ store_erpid: s }))); const out = {}; const queue = [...stores];
+  await Promise.all([1, 2, 3, 4].map(async () => { while (queue.length) { const s = queue.shift(); try { out[s] = (await MR.build(ym, s, shared)).blockers || []; } catch (e) { out[s] = [`月報算不出來：${e.message}`]; } } }));
+  return out;
+}
+
 /**
  * action：submit 月報完成｜request 發送關帳審核｜approve 這家確認 OK｜unlock 先關掉的改回「已確認」｜close 關整個月（不看 stores）｜return 退回整理中｜reopen 重開
  * seen：{ total_in, total_out }＝按確認的人看到的數字；跟現在算的不一樣就不給過（看完之後帳又被改過）
@@ -97,6 +106,9 @@ async function setStatus({ ym, stores, action, reason, by, app, seen, items, rol
   const of = Object.fromEntries((cur || []).map((r) => [String(r.store_erpid), r]));
   const save = async (store, row) => must(await supabase.from('store_month_reports').upsert({ store_erpid: store, ym, ...row, updated_at: now }, { onConflict: 'store_erpid,ym' }));
   const out = [], ask = [], settled = [];
+  const from = { submit: 'draft', request: 'review' }[action];
+  const block = from ? await blockersOf(ym, stores.filter((s) => ((of[s] || {}).status || 'draft') === from && !(of[s] || {}).close_request_ref)) : {};
+  const undone = (s) => (block[s] || []).length && `還有 ${block[s].length} 項提醒沒處理：${block[s].join('；')}`;
   for (const store of stores) {
     const c = of[store] || {}; const s0 = c.status || 'draft';
     const skip = (t) => out.push({ store, skip: t });
@@ -106,10 +118,12 @@ async function setStatus({ ym, stores, action, reason, by, app, seen, items, rol
         const o = openReturn(c); const left = o ? o.items.filter((x) => !x.done) : [];
         if (left.length) { skip(`總經理退回的項目還有 ${left.length} 項沒確認（${left.map((x) => x.name).join('、')}）`); continue; }
         if (o && !LEADS.includes(role)) { skip('總經理退回的月報，要營運部主管按完成'); continue; }
+        if (undone(store)) { skip(undone(store)); continue; }
         await save(store, { status: 'review', submitted_by: by, submitted_at: now });
       } else if (action === 'request') {
         if (s0 !== 'review') { skip(s0 === 'closed' ? '已關帳' : '還沒按月報確認完成'); continue; }
         if (c.close_request_ref) { skip('已送出審核'); continue; }
+        if (undone(store)) { skip(undone(store)); continue; }
         ask.push(store); continue;
       } else if (action === 'approve') {
         if (s0 !== 'review' || !c.close_request_ref) { skip(s0 === 'closed' ? '已關帳' : openReturn(c) ? '已退回營運部，等他們重新確認送回來才能審' : '營運部還沒送審'); continue; }

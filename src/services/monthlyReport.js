@@ -341,6 +341,8 @@ async function build(ym, store, opts = {}) {
   const byCode = {};
   for (const l of lines) (byCode[l.ledger_code] = byCode[l.ledger_code] || []).push(l);
   const warnings = []; let pendingCosts = [];   // 費用單憑證還沒核對、沒算進月報的（月報上標紅，2026-12-30 Louis）
+  const remind = new Set();   // 只提醒、不擋「月報完成」的：數字本來就可能這樣，不一定改得掉；其他提醒都要先處理完（2026-12-30 Louis）
+  const soft = (t) => { remind.add(t); warnings.push(t); };
   if (mkt.error) warnings.push(mkt.error);
   (mkt.errors || []).forEach((e) => warnings.push(e));
   const m = (mkt.stores || {})[store] || {};
@@ -447,7 +449,7 @@ async function build(ym, store, opts = {}) {
     const fcode = 'frame_hq';
     const hasManual = (byCode[fcode] || []).some((x) => x.source === 'manual_value');
     const hasSheet = ((sh.byStore || {})[store] || []).some((l) => l.src === 'manual_frame');
-    if (hasSheet && am.frame_purchases.some((x) => Number(x.amount) > 0)) warnings.push('總部出貨（鏡框）：倉庫已有這個月的鏡框開帳（開帳大平台），愛民系統的採購單先不重算');
+    if (hasSheet && am.frame_purchases.some((x) => Number(x.amount) > 0)) soft('總部出貨（鏡框）：倉庫已有這個月的鏡框開帳（開帳大平台），愛民系統的採購單先不重算');
     if (!hasManual && !hasSheet) {
       for (const x of am.frame_purchases) {
         if (!(Number(x.amount) > 0)) continue; // 期初建檔的 0 元單不算
@@ -572,7 +574,7 @@ async function build(ym, store, opts = {}) {
         source: 'hr_salary', ref_id: `hrsal-${ym}`, ref_title: `${sal.lefthand ? '左手薪資＋公司保費' : '人資薪資'}｜${salaryInfo.people} 人：應發 ${fmt(salaryInfo.gross)}＋公司勞保 ${fmt(salaryInfo.labor)}＋公司健保 ${fmt(salaryInfo.health)}＋勞退 ${fmt(salaryInfo.pension)}` }]);
       if (sal.lefthand && !salaryInfo.gross) warnings.push('左手這個月還沒算薪，薪資目前只有公司勞健保／勞退');
       else if ((salaryInfo.no_pay || []).length) warnings.push(`人資薪資：${salaryInfo.no_pay.length} 人這個月還沒算薪（${salaryInfo.no_pay.slice(0, 5).join('、')}${salaryInfo.no_pay.length > 5 ? '…' : ''}），應發先算 0`);
-      if ((salaryInfo.missing_insured || []).length) warnings.push(`人資薪資：${salaryInfo.missing_insured.join('、')} 沒有投保薪資，公司勞健保／勞退沒算到`);
+      if ((salaryInfo.missing_insured || []).length) soft(`人資薪資：${salaryInfo.missing_insured.join('、')} 沒有投保薪資，公司勞健保／勞退沒算到`);
       if ((salaryInfo.outside || []).length) warnings.push(`人資薪資：${salaryInfo.outside.join('、')} 已離職但有二次薪，人資還沒決定要不要發，沒算進來`);
       const draft = (sal.runs || []).filter((r) => !['locked', 'paid'].includes(r.status));
       if (sal.lefthand) { /* 左手發的月份不看人資的薪資單 */ }
@@ -659,7 +661,7 @@ async function build(ym, store, opts = {}) {
     contact: gapOf('藥拋', cS.amount, null),
     total: gapOf('合計', salesTotal, receiptTotal),
   };
-  ['glasses', 'contact', 'total'].forEach((k) => { const g = gap[k]; if (g.alert) warnings.push(`${g.label}實收差 ${g.pct > 0 ? '+' : ''}${g.pct}%（實收 ${g.receipt.toLocaleString()}／業績 ${g.sales.toLocaleString()}），超過 ${st.gap_alert_pct}%`); });
+  ['glasses', 'contact', 'total'].forEach((k) => { const g = gap[k]; if (g.alert) soft(`${g.label}實收差 ${g.pct > 0 ? '+' : ''}${g.pct}%（實收 ${g.receipt.toLocaleString()}／業績 ${g.sales.toLocaleString()}），超過 ${st.gap_alert_pct}%`); });
 
   // ── 支出 ──
   const section = (groups) => groups.map((g) => {
@@ -732,7 +734,7 @@ async function build(ym, store, opts = {}) {
     storehouse_issues: (sh.issues || []).filter((i) => i.store === store).map((i) => ({ kind: i.kind, line: i.line })),
     planning_issues: planIssues.map((i) => ({ kind: i.kind, expense_id: i.expense_id || (i.line && i.line.expense_id), item: (i.e && i.e.item) || (i.line && i.line.item), detail: i })),
     aimin: am ? { name: am.name, sales: r0(am.sales), orders: am.order_count, paid: r0(am.paid), paid_by_method: am.paid_by_method, closings: am.closings } : null,
-    warnings, pending_costs: pendingCosts, settings: st, market_end: mkt.end || null, year: y,
+    warnings, blockers: warnings.filter((w) => !remind.has(w)), pending_costs: pendingCosts, settings: st, market_end: mkt.end || null, year: y,
   };
   // 會計科目（2026-10-21）：每一筆明細補 subject_name（沒選過的用格子的預設科目）
   if (opts.withLines) {
