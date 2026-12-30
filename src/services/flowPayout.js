@@ -8,6 +8,7 @@ const payout = require('./vendorPayoutService');
 const LS = require('./ledgerSubjects');
 const LP = require('./ledgerPost');
 const { insertRequest } = require('./requestNo');
+const BA = require('./bankAccounts');
 
 const clip = (s, n) => String(s == null ? '' : s).trim().slice(0, n);
 const digits = (s) => String(s == null ? '' : s).replace(/\D/g, '');
@@ -39,21 +40,34 @@ function checkPayee(p) {
   return out;
 }
 
+/** 不能從這裡出款的原因；有對帳單拆分或回饋％的廠商金額會被系統重算，只能走廠商請款 */
+const blockedOf = (s) => (s.is_active === false ? '已停用，請會計重新啟用' : (Array.isArray(s.split_rules) && s.split_rules.length) || Number(s.rebate_pct) ? '要走廠商請款' : null);
+/** 新收款人先查一次：同帳號 → existing（直接用那一筆）；同名不同帳號 → same_name（提醒） */
+async function payeeCheck(p) {
+  const n = checkPayee(p); const s = await BA.findSame(n);
+  if (s) { const why = blockedOf(s); if (why) throw new Error(`這個帳號是「${s.name}」，${why}`); return { existing: { bank_id: s.id, source_id: s.source_id, name: s.name, tail: tail(s.account_no) }, same_name: [] }; }
+  const { data, error } = await supabase.from('billing_sources').select('id').eq('source_type', 'vendor').eq('name', n.name).limit(20); if (error) throw new Error(error.message);
+  if (!data || !data.length) return { existing: null, same_name: [] };
+  const { data: acc, error: e2 } = await supabase.from('vendor_bank_accounts').select('account_no').in('source_id', data.map((x) => x.id)); if (e2) throw new Error(e2.message);
+  return { existing: null, same_name: (acc || []).map((a) => tail(a.account_no)) };
+}
+
 async function meta() {
   const [subs, targets, banks, { data: src, error: e1 }, { data: acc, error: e2 }, { data: reqs }] = await Promise.all([
     LS.all(), vp.listTargets(), payout.listBanks(),
-    supabase.from('billing_sources').select('id, name, split_rules, rebate_pct').eq('is_active', true).eq('source_type', 'vendor').limit(1000),
-    supabase.from('vendor_bank_accounts').select('id, source_id, account_no, account_name, is_default').order('is_default', { ascending: false }).limit(1000),
-    supabase.from('vendor_payment_requests').select('source_id, total_amount, paid_at, approved_at').in('status', ['approved', 'paid']).order('approved_at', { ascending: false }).limit(500),
+    supabase.from('billing_sources').select('id, name, short_name, is_active, split_rules, rebate_pct').eq('is_active', true).eq('source_type', 'vendor').limit(1000),
+    supabase.from('vendor_bank_accounts').select('id, source_id, bank_code, account_no, account_name, is_default').order('is_default', { ascending: false }).limit(1000),
+    supabase.from('vendor_payment_requests').select('bank_account_id, total_amount, paid_at, approved_at').in('status', ['approved', 'paid']).order('approved_at', { ascending: false }).limit(500),
   ]);
   if (e1 || e2) throw new Error((e1 || e2).message);
   const { data: accts } = await supabase.from('ledger_accounts').select('code').eq('kind', 'expense');
   const exp = new Set((accts || []).map((a) => a.code));
-  // 有對帳單拆分或回饋％的廠商金額會被系統重算，只能走廠商入口，不列在這裡
-  const payees = (src || []).filter((s) => !(Array.isArray(s.split_rules) && s.split_rules.length) && !Number(s.rebate_pct)).map((s) => {
-    const a = (acc || []).find((x) => x.source_id === s.id); if (!a) return null;
-    const last = (reqs || []).find((r) => r.source_id === s.id);
-    return { source_id: s.id, name: s.name, tail: tail(a.account_no), last: last ? { date: String(last.paid_at || last.approved_at || '').slice(0, 10), amount: Number(last.total_amount) } : null };
+  // 一個帳號一列（同一家可能有兩個帳號）；不能從這裡出款的也列出來並寫原因，免得找不到又去新增
+  const srcOf = new Map((src || []).map((s) => [s.id, s]));
+  const payees = (acc || []).map((a) => {
+    const s = srcOf.get(a.source_id); if (!s) return null;
+    const last = (reqs || []).find((r) => r.bank_account_id === a.id);
+    return { bank_id: a.id, source_id: s.id, name: s.name, short_name: s.short_name, account_name: a.account_name, bank_code: a.bank_code, tail: tail(a.account_no), blocked: blockedOf(s), last: last ? { date: String(last.paid_at || last.approved_at || '').slice(0, 10), amount: Number(last.total_amount) } : null };
   }).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name, 'zh-Hant'));
   return { subjects: subs.filter((s) => s.is_active && exp.has(s.ledger_code)).map((s) => ({ id: s.id, name: s.name, ledger_code: s.ledger_code, ledger_name: s.ledger_name, is_default: !!s.is_default })),
     targets, banks: banks.map((b) => ({ id: b.id, label: b.label, is_default: !!b.is_default })), payees };
@@ -61,15 +75,24 @@ async function meta() {
 
 /** 收款人 → { source_id, bank_account_id }；同帳號已經有就用原本那家，不重建 */
 async function payeeOf(p) {
-  if (p && p.source_id) {
-    const { data } = await supabase.from('vendor_bank_accounts').select('id').eq('source_id', p.source_id).order('is_default', { ascending: false }).limit(1);
-    if (!data || !data.length) throw new Error('這個收款人沒有匯款帳號');
-    return { source_id: p.source_id, bank_account_id: data[0].id };
+  const usable = async (a) => {
+    const { data: s, error } = await supabase.from('billing_sources').select('name, is_active, split_rules, rebate_pct').eq('id', a.source_id).maybeSingle(); if (error || !s) throw new Error(error ? error.message : '找不到收款人');
+    const why = blockedOf(s); if (why) throw new Error(`「${s.name}」${why}`); return { source_id: a.source_id, bank_account_id: a.id };
+  };
+  if (p && p.bank_id) {
+    const { data: a, error } = await supabase.from('vendor_bank_accounts').select('id, source_id').eq('id', p.bank_id).maybeSingle(); if (error) throw new Error(error.message);
+    if (!a) throw new Error('這個收款帳號已經被刪掉，請退回重選'); return usable(a);
   }
   const n = checkPayee(p);
-  const { data: old, error } = await supabase.from('vendor_bank_accounts').select('id, source_id').eq('bank_code', n.bank_code).eq('account_no', n.account_no).limit(1);
-  if (error) throw new Error(error.message);
-  if (old && old.length) return { source_id: old[0].source_id, bank_account_id: old[0].id };
+  const old = await BA.findSame(n); if (old) return usable(old);
+  // 同名、還沒有帳號的廠商：帳號補在那一家，不另外建一家
+  const { data: same, error: e0 } = await supabase.from('billing_sources').select('id').eq('source_type', 'vendor').eq('is_active', true).eq('name', n.name).limit(20); if (e0) throw new Error(e0.message);
+  for (const x of same || []) {
+    const { data: has, error: e } = await supabase.from('vendor_bank_accounts').select('id').eq('source_id', x.id).limit(1); if (e) throw new Error(e.message);
+    if (has && has.length) continue;
+    const { data: a, error: e3 } = await supabase.from('vendor_bank_accounts').insert({ source_id: x.id, bank_code: n.bank_code, branch_code: n.branch_code, account_no: n.account_no, account_name: n.account_name, is_default: true }).select('id, source_id').single();
+    if (e3) throw new Error(`新增收款帳號失敗：${e3.message}`); return usable(a);
+  }
   const { data: s, error: e1 } = await supabase.from('billing_sources').insert({ source_type: 'vendor', name: n.name, short_name: n.name.slice(0, 20), notes: '諮詢頻道送審新增的收款人' }).select('id').single();
   if (e1) throw new Error(`新增收款人失敗：${e1.message}`);
   const { data: a, error: e2 } = await supabase.from('vendor_bank_accounts').insert({ source_id: s.id, bank_code: n.bank_code, branch_code: n.branch_code, account_no: n.account_no, account_name: n.account_name, is_default: true }).select('id').single();
@@ -121,4 +144,4 @@ async function status(refs) {
   if (error) throw new Error(error.message);
   return (data || []).map((r) => ({ ref: r.ext_ref, paid: r.status === 'paid', paid_at: r.paid_at }));
 }
-module.exports = { meta, post, status, checkPayee, _test: { check } };
+module.exports = { meta, post, status, checkPayee, payeeCheck, _test: { check } };

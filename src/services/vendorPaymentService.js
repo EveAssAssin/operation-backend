@@ -27,10 +27,12 @@ async function listBankAccounts(source_id) {
   return data || [];
 }
 
+const BA = require('./bankAccounts');
 async function createBankAccount(source_id, payload) {
   if (!payload.bank_code || !payload.account_no || !payload.account_name) {
     throw new Error('bank_code / account_no / account_name 必填');
   }
+  await BA.assertNew(payload, { hideName: true });   // 廠商入口也走這支，不透露是誰的帳號
   // 設成預設時，先把同 source 其他帳號的 is_default 取消
   if (payload.is_default) {
     await supabase.from('vendor_bank_accounts')
@@ -50,6 +52,10 @@ async function createBankAccount(source_id, payload) {
 }
 
 async function updateBankAccount(id, patch) {
+  if (patch.account_no !== undefined || patch.bank_code !== undefined) {
+    const { data: cur } = await supabase.from('vendor_bank_accounts').select('bank_code, account_no').eq('id', id).maybeSingle();
+    await BA.assertNew({ ...(cur || {}), ...(patch.bank_code !== undefined ? { bank_code: patch.bank_code } : {}), ...(patch.account_no !== undefined ? { account_no: patch.account_no } : {}) }, { exceptId: id, hideName: true });
+  }
   // 設成預設時，同 source 其他帳號取消預設
   if (patch.is_default) {
     const { data: row } = await supabase

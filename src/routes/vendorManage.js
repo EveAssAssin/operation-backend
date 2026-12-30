@@ -12,6 +12,7 @@ const bad = (res, e) => res.status(400).json({ success: false, message: e.messag
 const now = () => new Date().toISOString();
 const digits = (s) => String(s == null ? '' : s).replace(/\D/g, '');
 
+const BA = require('../services/bankAccounts');
 function checkBank(b) {
   const bank = { bank_code: digits(b.bank_code), branch_code: digits(b.branch_code), account_no: digits(b.account_no), account_name: String(b.account_name || '').trim(), note: String(b.note || '').trim() || null };
   if (!/^\d{3}$/.test(bank.bank_code)) throw new Error('銀行代碼要 3 碼（例：元大 806、台新 812）');
@@ -75,6 +76,7 @@ router.post('/', authorize('operation_accounting', 'operation_lead', 'super_admi
     const wantAccount = !!(b.username || b.password);
     const username = wantAccount ? await checkAccount(b.username, b.password || '') : null;
     const bank = b.bank && (b.bank.account_no || b.bank.bank_code) ? checkBank(b.bank) : null;
+    if (bank) await BA.assertNew(bank);
     const { data: dup } = await supabase.from('billing_sources').select('id').eq('source_type', 'vendor').eq('name', name).maybeSingle();
     if (dup) throw new Error('已經有同名的廠商');
     const { data: s, error } = await supabase.from('billing_sources').insert({
@@ -185,6 +187,7 @@ router.put('/:id/account', authorize('operation_accounting', 'operation_lead', '
 router.post('/:id/banks', authorize('operation_accounting', 'operation_lead', 'super_admin', 'dept_head'), async (req, res) => {
   try {
     const bank = checkBank(req.body || {});
+    await BA.assertNew(bank);
     const { count } = await supabase.from('vendor_bank_accounts').select('id', { count: 'exact', head: true }).eq('source_id', req.params.id);
     const isDefault = !!(req.body || {}).is_default || !count;
     if (isDefault) await supabase.from('vendor_bank_accounts').update({ is_default: false }).eq('source_id', req.params.id);
@@ -197,7 +200,7 @@ router.patch('/:id/banks/:bankId', authorize('operation_accounting', 'operation_
   try {
     const b = req.body || {};
     const patch = {};
-    if (b.account_no !== undefined || b.bank_code !== undefined) Object.assign(patch, checkBank(b));
+    if (b.account_no !== undefined || b.bank_code !== undefined) { Object.assign(patch, checkBank(b)); await BA.assertNew(patch, { exceptId: req.params.bankId }); }
     if (b.is_default) { await supabase.from('vendor_bank_accounts').update({ is_default: false }).eq('source_id', req.params.id); patch.is_default = true; }
     const { data, error } = await supabase.from('vendor_bank_accounts').update(patch).eq('id', req.params.bankId).eq('source_id', req.params.id).select('*').single();
     if (error) throw error;

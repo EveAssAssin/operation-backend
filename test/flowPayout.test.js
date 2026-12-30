@@ -20,7 +20,7 @@ supabase.from = (t) => { const T = DB[t] = DB[t] || []; const f = []; let op = '
     insert: (x) => { op = 'insert'; v = x; return q; }, update: (x) => { op = 'update'; v = x; return q; }, delete: () => { op = 'delete'; return q; }, single: () => { one = 'must'; return q; }, maybeSingle: () => { one = true; return q; }, then: (a, b) => Promise.resolve(run()).then(a, b) }; return q; };
 (async () => {
   const d = new Date(Date.now() + 5 * 86400e3).toISOString().slice(0, 10);
-  const b = { ...ok, subject_id: 'J1', payout_date: d, payout_bank_id: 'C1', payee: { source_id: 'S1' }, title: '新年 DM', by: '會計', submitter: '甲' };
+  const b = { ...ok, subject_id: 'J1', payout_date: d, payout_bank_id: 'C1', payee: { bank_id: 'B1', source_id: 'S1' }, title: '新年 DM', by: '會計', submitter: '甲' };
   failBill = true; await assert.rejects(F.post(b), /再按一次/); assert.strictEqual(DB.bill_allocations.length, 0); failBill = false;
   const r = await F.post(b); assert.ok(r.request_no.startsWith('REQ-')); assert.strictEqual(DB.vendor_payment_requests.length, 1); assert.strictEqual(DB.bills.length, 1);
   assert.deepStrictEqual(DB.bill_allocations.map((x) => [x.store_erpid, x.allocated_amount, x.ledger_code, x.report_ym]), [['1', 4000, 'planning_goods', '2026-12'], ['2', 8000, 'planning_goods', '2027-01']]);   // 大里 12 月已關帳 → 順延
@@ -31,6 +31,15 @@ supabase.from = (t) => { const T = DB[t] = DB[t] || []; const f = []; let op = '
   // 新收款人：建一次，同帳號第二次沿用
   const np = { ...p, name: '新廠商', account_no: '9876543210', account_name: '新廠商' };
   await F.post({ ...b, ref: 'flow:2', payee: np }); await F.post({ ...b, ref: 'flow:3', payee: np }); assert.strictEqual(DB.billing_sources.length, 2);
+  // 防重複建檔：同帳號（寫法不同、開頭多 0）直接用舊的；同名沒帳號補上去；要走廠商請款的擋下
+  assert.strictEqual((await F.payeeCheck({ ...np, name: '別的名字', account_no: '0098-7654-3210' })).existing.name, '新廠商');
+  assert.deepStrictEqual(await F.payeeCheck({ ...np, account_no: '55556666' }), { existing: null, same_name: ['3210'] });
+  assert.deepStrictEqual(await F.payeeCheck({ ...np, bank_code: '012' }), { existing: null, same_name: ['3210'] });   // 別家銀行同號不算同一個
+  DB.billing_sources.push({ id: 'S9', name: '沒帳號', source_type: 'vendor', is_active: true }, { id: 'S8', name: '拆分', source_type: 'vendor', is_active: true, rebate_pct: 3 }); DB.vendor_bank_accounts.push({ id: 'B8', source_id: 'S8', bank_code: '806', account_no: '88889999' });
+  await F.post({ ...b, ref: 'flow:5', payee: { ...np, name: '沒帳號', account_no: '77778888' } }); assert.strictEqual(DB.vendor_bank_accounts.find((x) => x.account_no === '77778888').source_id, 'S9'); assert.strictEqual(DB.billing_sources.length, 4);
+  await assert.rejects(F.payeeCheck({ ...np, account_no: '88889999' }), /廠商請款/); await assert.rejects(F.post({ ...b, ref: 'flow:6', payee: { bank_id: 'B8' } }), /廠商請款/); await assert.rejects(F.post({ ...b, ref: 'flow:6', payee: { ...np, account_no: '88889999' } }), /廠商請款/);
+  const BA = require('../src/services/bankAccounts'); await assert.rejects(BA.assertNew({ bank_code: '806', account_no: '1234-567890' }), /範例印刷行/); await BA.assertNew({ bank_code: '806', account_no: '1234567890' }, { exceptId: 'B1' });
+  DB.vendor_payment_requests = DB.vendor_payment_requests.filter((x) => x.ext_ref !== 'flow:5');
   await assert.rejects(F.post({ ...b, ref: 'flow:4', payout_date: '2020-01-01' }), /早於/); await assert.rejects(F.post({ ...b, ref: 'flow:4', alloc: [{ store_erpid: '999', amount: 12000 }] }), /開帳清單/); assert.strictEqual(DB.vendor_payment_requests.length, 3);
   console.log('flowPayout ok'); process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });
