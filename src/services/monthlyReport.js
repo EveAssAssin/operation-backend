@@ -340,7 +340,7 @@ async function build(ym, store, opts = {}) {
   await require('./ledgerLineDetail').nameOrders(lines);
   const byCode = {};
   for (const l of lines) (byCode[l.ledger_code] = byCode[l.ledger_code] || []).push(l);
-  const warnings = [];
+  const warnings = []; let pendingCosts = [];   // 費用單憑證還沒核對、沒算進月報的（月報上標紅，2026-12-30 Louis）
   if (mkt.error) warnings.push(mkt.error);
   (mkt.errors || []).forEach((e) => warnings.push(e));
   const m = (mkt.stores || {})[store] || {};
@@ -352,7 +352,8 @@ async function build(ym, store, opts = {}) {
     // 結帳資料（2026-10-21）：門市有寄出過本月結帳資料 → 只算會計核對通過的費用單；還沒走新流程的月份照舊全算
     const useVerified = ['submitted', 'reviewing', 'approved', 'returned'].includes(m.costs.closing_status);
     const src = useVerified ? m.costs.items.filter((x) => x.receipt_status === 'approved') : m.costs.items;
-    if (useVerified && m.costs.pending_count > 0) warnings.push(`分店支出雜項：${m.costs.pending_count} 筆費用單憑證還沒核對通過，先不算進來（結帳資料頁核對）`);
+    if (useVerified) pendingCosts = m.costs.items.filter((x) => x.receipt_status !== 'approved').map((x) => ({ id: String(x.pay_id), date: x.date ? new Date(new Date(x.date).getTime() + 8 * 3600e3).toISOString().slice(0, 10) : '', remark: x.remark || '', amount: r0(x.amount), status: x.receipt_status || 'none', note: x.receipt_note || '', photos: x.receipt_photos || [] }));
+    if (pendingCosts.length) warnings.push(`分店支出雜項：${pendingCosts.length} 筆費用單憑證還沒核對通過，先不算進來（${pendingCosts.slice(0, 5).map((x) => `${x.date.slice(5).replace('-', '/')} ${x.amount.toLocaleString()} 元`).join('、')}${pendingCosts.length > 5 ? '…' : ''}；到結帳資料頁核對）`);
     byCode.store_misc = (byCode.store_misc || []).concat(src.map((x) => ({
       store_erpid: store, ledger_code: 'store_misc', amount: x.amount, fee_ym: ym, source: 'erp_cost',
       ref_id: String(x.pay_id), ref_title: `ERP 費用單｜${x.date ? String(x.date).slice(0, 10) : ''} ${x.remark || ''}`.trim(),
@@ -730,7 +731,7 @@ async function build(ym, store, opts = {}) {
     storehouse_issues: (sh.issues || []).filter((i) => i.store === store).map((i) => ({ kind: i.kind, line: i.line })),
     planning_issues: planIssues.map((i) => ({ kind: i.kind, expense_id: i.expense_id || (i.line && i.line.expense_id), item: (i.e && i.e.item) || (i.line && i.line.item), detail: i })),
     aimin: am ? { name: am.name, sales: r0(am.sales), orders: am.order_count, paid: r0(am.paid), paid_by_method: am.paid_by_method, closings: am.closings } : null,
-    warnings, settings: st, market_end: mkt.end || null, year: y,
+    warnings, pending_costs: pendingCosts, settings: st, market_end: mkt.end || null, year: y,
   };
   // 會計科目（2026-10-21）：每一筆明細補 subject_name（沒選過的用格子的預設科目）
   if (opts.withLines) {

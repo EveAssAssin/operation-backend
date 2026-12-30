@@ -120,7 +120,7 @@ async function decorateReport(rep, user) {
   for (const row of rows) for (const l of row.lines) l.title = lineTitle(l);   // 每個看月報的畫面用同一個名稱（2026-12-30）
   if (!canSee(user)) {
     for (const row of rows) for (const l of row.lines) { delete l.receipt_photos; delete l.vouchers; delete l.voucher_ref; }
-    rep.vouchers_visible = false;
+    rep.vouchers_visible = false; delete rep.pending_costs;
     return rep;
   }
   const lines = rows.flatMap((r) => r.lines);
