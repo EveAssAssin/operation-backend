@@ -154,6 +154,16 @@ function shSplit(r, ledger) {
   out.push({ ...r, id: `${r.id}:${def}`, ledger_code: def, amount: rest, items: (groups[def] || { items: [] }).items, part: groups[def] ? [...groups[def].keys].join('、') : '' });
   return out.filter((l) => Number(l.amount) || (l.items || []).length);
 }
+// 特例開帳／匯入是「一店一類」合成一筆：負數（退貨／扣款）拆成自己的一筆，月報才看得到，不會只剩淨額（2026-12-31 Louis）
+function shDeduct(r) {
+  const neg = (r.items || []).filter((i) => Number(i.qty) * Number(i.price) < 0);
+  if (!String(r.src).startsWith('manual_') || !neg.length) return [r];
+  const sum = (items, k) => items.reduce((s, i) => s + Number(i.qty) * (k ? Number(i[k]) : 1), 0);
+  const minus = { ...r, id: `${r.id}|扣款`, deduct: true, amount: sum(neg, 'price'), qty: sum(neg), items: neg, date: neg.map((i) => i.date).filter(Boolean).sort()[0] || r.date };
+  const rest = r.items.filter((i) => !neg.includes(i));
+  if (!rest.length) return [minus];
+  return [{ ...r, amount: Number(r.amount) - minus.amount, qty: Number(r.qty) - minus.qty, items: rest, date: rest.map((i) => i.date).filter(Boolean).sort()[0] || r.date }, minus];
+}
 function clearStorehouseCache() { shCache.clear(); }
 async function storehouseMonth(ym) {
   const hit = shCache.get(ym);
@@ -173,7 +183,7 @@ async function storehouseMonth(ym) {
     const { data } = await axios.post(`${SH_URL}/rest/v1/rpc/report_storehouse_month`, { p_key: o.storehouse_report_key, p_ym: ym },
       { headers: { apikey: SH_PUB, 'Content-Type': 'application/json' }, timeout: 30000 });
     const byStore = {}, issues = [];
-    for (const r of (data && data.rows) || []) {
+    for (const r of ((data && data.rows) || []).flatMap(shDeduct)) {
       const erp = map[r.store] || map[shNorm(r.store)];
       const lines = shSplit(r, ledger);
       if (!erp) { for (const line of lines) issues.push({ kind: 'unmapped', line }); continue; }
@@ -432,14 +442,14 @@ async function build(ym, store, opts = {}) {
   for (const l of (sh.byStore || {})[store] || []) {
     const code = l.ledger_code;
     if ((byCode[code] || []).some((x) => x.source === 'manual_value')) continue;
-    const what = (l.src === 'ship' ? `產品出貨 ${l.no || ''}` : l.src === 'frame' ? `鏡框調撥 ${l.no || ''}` : l.src === 'manual_frame' ? `鏡框開帳${l.source === 'sheet_import' ? '（開帳大平台匯入）' : '（特例開帳）'}` : l.src === 'manual_misc' ? '雜費（開帳大平台匯入）' : '常備品撥補') + (l.part ? `（${l.part}）` : '');
+    const what = (l.src === 'ship' ? `產品出貨 ${l.no || ''}` : l.src === 'frame' ? `鏡框調撥 ${l.no || ''}` : l.src === 'manual_frame' ? `鏡框開帳${l.source === 'sheet_import' ? '（開帳大平台匯入）' : '（特例開帳）'}` : l.src === 'manual_misc' ? `雜費${l.source === 'sheet_import' ? '（開帳大平台匯入）' : '（特例開帳）'}` : '常備品撥補') + (l.deduct ? '［扣款／退貨］' : '') + (l.part ? `（${l.part}）` : '');
     const items = (l.items || []).slice(0, 4).map((i) => `${i.name}×${i.qty}`).join('、') + ((l.items || []).length > 4 ? '…' : '');
     (byCode[code] = byCode[code] || []).push({
       store_erpid: store, ledger_code: code, amount: Number(l.amount) || 0, fee_ym: ym, source: 'storehouse',
       ref_id: `sh-${l.src}-${l.id}`,
       ref_title: `倉庫｜${l.date} ${what}：${items}${l.src === 'ship' && l.cost ? `（總部成本 ${r0(l.cost)}）` : ''}${l.stamped ? '［倉庫已標開帳］' : ''}`,
       // 完整品項（標題只放前 4 項；畫面點那一筆展開）
-      detail_items: (l.items || []).length ? l.items.map((i) => ({ name: String(i.name || ''), qty: i.qty, amount: i.amount != null ? Number(i.amount) : (i.subtotal != null ? Number(i.subtotal) : null) })) : undefined,
+      detail_items: (l.items || []).length ? l.items.map((i) => ({ name: String(i.name || ''), qty: i.qty, amount: i.amount != null ? Number(i.amount) : (i.subtotal != null ? Number(i.subtotal) : i.price != null ? Math.round(Number(i.qty) * Number(i.price)) : null) })) : undefined,
     });
   }
   // 愛民鏡框進貨（2026-11-03）：IMING 採購單（公司總倉→門市，200／支）→ 總部出貨（鏡框）frame_hq
@@ -850,4 +860,4 @@ async function overview(ym) {
 
 module.exports = {
   storeList, sharedFor,
-  rentChecks, salesMonth, rentBasics, rentContracts, rentForMonth, storehouseMonth, clearStorehouseCache, SH_DEFAULT, bookMonth, clearBookCache, planningMonth, aiminMonth, build, overview, accounts, settings, marketMonth, YM, GROUP_NAME, SOURCE_NAME };
+  rentChecks, salesMonth, rentBasics, rentContracts, rentForMonth, storehouseMonth, shDeduct, clearStorehouseCache, SH_DEFAULT, bookMonth, clearBookCache, planningMonth, aiminMonth, build, overview, accounts, settings, marketMonth, YM, GROUP_NAME, SOURCE_NAME };
